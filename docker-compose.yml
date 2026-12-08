@@ -1,0 +1,47 @@
+name: badge-anomaly
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: detector
+      POSTGRES_PASSWORD: detector
+      POSTGRES_DB: detector
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U detector -d detector"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - badge_pg:/var/lib/postgresql/data
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://detector:detector@db:5432/detector
+      API_KEY: demo-api-key
+      SEED_ON_STARTUP: "true"
+      MODEL_PATH: /app/var/isolation_forest.joblib
+      LOG_LEVEL: INFO
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+volumes:
+  badge_pg:
