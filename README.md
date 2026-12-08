@@ -25,18 +25,23 @@ flowchart LR
     CSV[POST /events/upload]
   end
   DB[(PostgreSQL)]
-  Rules[Rule engine]
+  Rules[Access rules]
   Features[Per-swipe features]
   Forest[IsolationForest]
+  Routes[Patrol routes]
+  Patrol[Patrol analysis]
   Alerts[Alerts]
   Analyst[Analyst]
 
   JSON --> DB
   CSV --> DB
+  Routes --> Patrol
   DB --> Rules
   DB --> Features --> Forest
+  DB --> Patrol
   Rules --> Alerts
   Forest --> Alerts
+  Patrol --> Alerts
   Alerts --> DB
   Analyst -->|acknowledge or false positive| Alerts
 ```
@@ -89,6 +94,9 @@ curl -s -H "X-API-Key: demo-api-key" \
 
 curl -s -H "X-API-Key: demo-api-key" \
   http://localhost:8000/model/metrics
+
+curl -s -H "X-API-Key: demo-api-key" \
+  "http://localhost:8000/patrols/shifts?max_score=60"
 ```
 
 Interactive docs are at [http://localhost:8000/docs](http://localhost:8000/docs).
@@ -185,8 +193,9 @@ The alert score is the higher of the rule score and the forest score.
 
 ## Measured metrics
 
-Computed on the seed-42 log after `POST /model/train`: 2,144 events, 46 badges,
-118 planted anomalous events, 48 alerts.
+Computed on the seed-42 occupant log after `POST /model/train`: 2,144 non-guard
+events, 46 occupant badges, 118 planted anomalous events, 48 access alerts.
+Guard patrol alerts are stored in the same table and are not part of this score.
 
 | | |
 | --- | --- |
@@ -209,7 +218,8 @@ Recall by planted type:
 | odd_hour | 6 | 0 | 0.0 |
 | weekend_access | 4 | 0 | 0.0 |
 
-An event counts as detected when its id is on any alert. The ten misses are
+An event counts as detected when its id is on an access alert. Patrol alerts
+are excluded. The ten misses are
 described under design decisions. The forest is fit on these same events, so
 this is an in-sample recovery check. `GET /model/metrics` repeats that caveat
 in `evaluation_note`.
@@ -250,10 +260,116 @@ one bad tap does not outrank a burst.
 metrics endpoint can score the detector. The rule functions and the forest
 matrix do not read them.
 
+**Guards are not occupant anomalies.** A guard is supposed to open doors,
+including sensitive rooms. Those swipes are left out of the access rules and
+out of the forest fit, and scored as patrol quality instead. The tradeoff is
+real: a stolen guard card does not raise an off-hours or impossible-travel
+alert. A rushed sequence shows up as a patrol finding.
+
 **Tests use SQLite. The demo uses Postgres.** The SQLAlchemy models and the
 Alembic migration are the same schema. Integration tests call the API through
 the ASGI app. The recall test loads the seed-42 CSV and asserts recall of at
 least 0.8, and recall of 1.0 on the five rule-backed types.
+
+## Patrol quality from badge readers
+
+A security operations manager does not need a separate patrol-tag reader.
+The guard already opens doors. Those swipes are the checkpoints. This service
+treats an ordered list of readers as a route, and scores each shift from the
+granted swipes inside the shift window.
+
+The demo route is `Perimeter`: Atrium, Office North, Workshop, Lab 200,
+Server Hall, Isolation Suite, expected every 90 minutes. Six synthetic guard
+badges (`GRD-001` through `GRD-006`) cover a clean week plus planted problems:
+skipped sensitive rooms, a multi-hour gap, five rounds that are faster than a
+walk, a shift that never leaves the atrium, and a shift with no swipe at all.
+
+For each shift the API stores:
+
+| Metric | Meaning |
+| --- | --- |
+| Coverage | Share of route doors with a granted swipe |
+| Completed rounds | How many times every route door was opened, in one pass |
+| Max gap | Longest quiet stretch, including from shift start to the first swipe and from the last swipe to shift end |
+| Average round duration | Mean time from the first door of a completed round to the last |
+| Route-order adherence | Share of door changes that move to the next reader on the route, wrapping from the last back to the first |
+| Sensitive-zone coverage | Share of high/critical zones on the route that were opened |
+| Score | 0–100. Coverage 40, sensitive rooms 15, gap 20, order 15, rounds 10. A round faster than the 3 m/s walk subtracts 25 |
+
+A gap longer than 1.5 times the interval raises `patrol_gap`. A missed door
+raises `zone_not_patrolled` (high if a sensitive room was missed). A round
+faster than the walk raises `rushed_round`. No granted swipe raises
+`no_patrol_in_shift` and scores 0. Those rows use the same alert table as
+access anomalies, so acknowledge and false-positive still apply. Reviewed
+rows are not reopened. They are not counted in the access precision/recall
+above.
+
+`GRD-001` walks the route five times per shift and scores 100. This is
+`GRD-002` on 6 January, from the seeded API. The guard walked the first four
+doors and never opened Server Hall or the Isolation Suite. Score 58.3.
+The live payload also includes `route_id`, a 20-row `timeline`, and the
+alert's `event_ids` (those granted route swipes). The block below keeps the
+metrics, the findings, and the alert reason.
+
+```bash
+curl -s -H "X-API-Key: demo-api-key" \
+  http://localhost:8000/patrols/shifts/4
+```
+
+```json
+{
+  "id": 4,
+  "badge_id": "GRD-002",
+  "route_name": "Perimeter",
+  "starts_at": "2026-01-06T14:00:00Z",
+  "ends_at": "2026-01-06T22:00:00Z",
+  "coverage_pct": 66.7,
+  "completed_rounds": 0,
+  "expected_rounds": 5,
+  "max_gap_minutes": 91.0,
+  "route_order_adherence": 0.79,
+  "sensitive_zone_coverage_pct": 0.0,
+  "score": 58.3,
+  "findings": [
+    "Visited 4 of 6 route doors (66.7% coverage).",
+    "Completed 0 rounds; about 5 are expected at a 90-minute interval.",
+    "Longest gap without a granted swipe was 91 minutes, from 2026-01-06 12:49 America/Chicago to 2026-01-06 14:20 America/Chicago. The route interval is 90 minutes.",
+    "Route-order adherence was 0.79: 15 of 19 door changes followed the route.",
+    "Sensitive-zone coverage was 0.0%: Server Hall missed; Isolation Suite missed.",
+    "Not opened on this shift: Server Hall (HC-H1, high), Isolation Suite (HC-C1, critical)."
+  ],
+  "alerts": [
+    {
+      "id": 49,
+      "badge_id": "GRD-002",
+      "zone": "Isolation Suite",
+      "door_id": "HC-C1",
+      "zone_sensitivity": "critical",
+      "severity": "high",
+      "score": 0.84,
+      "reasons": [
+        "Route Perimeter missed Server Hall (HC-H1, high), Isolation Suite (HC-C1, critical) between 2026-01-06 08:00 America/Chicago and 2026-01-06 16:00 America/Chicago."
+      ],
+      "detectors": ["zone_not_patrolled"],
+      "occurred_at": "2026-01-06T22:00:00Z",
+      "status": "open"
+    }
+  ]
+}
+```
+
+The 91-minute gap is reported and is not an alert: the alert threshold is
+1.5 times the 90-minute interval. The alert is the missed sensitive rooms.
+
+Routes are defined with `POST /patrols/routes` and listed with
+`GET /patrols/routes`. `GET /patrols/shifts` filters by `guard`, `date`,
+`min_score`, and `max_score`. `GET /patrols/guards/GRD-001/summary` returns
+one score per shift. A denied swipe is on the timeline and does not count as
+a visit.
+
+A swipe proves the badge was presented at that door. It does not prove the
+guard looked at the room, and it will not notice a patrol that stays inside
+a zone with no reader.
 
 ## Tests and CI
 
@@ -270,10 +386,11 @@ GitHub Actions on pull requests runs ruff, pytest, and `docker build`.
 
 ```
 src/detector/            FastAPI app, models, seed, synthetic log
-src/detector/services/   rules, features, forest, alert pipeline
-scripts/generate_logs.py CSV generator
-alembic/                 Postgres migration
-tests/                   rules, features, API, recall, migration
+src/detector/services/   rules, features, forest, patrol scores, alert pipeline
+scripts/generate_logs.py CSV generator for occupant swipes
+scripts/generate_patrols.py guard shifts and planted patrol problems
+alembic/                 Postgres migrations
+tests/                   rules, patrol metrics, API, recall, migration
 ```
 
 ## Limitations
@@ -283,3 +400,5 @@ tests/                   rules, features, API, recall, migration
 - False-positive notes do not update the model.
 - The model file lives on local disk for a single API process.
 - The door catalog is fixed. Unknown doors are rejected rather than guessed.
+- A patrol swipe proves the card was presented at a reader, not that the guard inspected the room. A zone with no reader cannot be scored.
+- Access rules do not run on `person_type=guard`. See the patrol section.

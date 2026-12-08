@@ -31,7 +31,7 @@ def test_missing_and_wrong_api_key(client):
     assert client.get("/alerts", headers={"X-API-Key": "nope"}).status_code == 401
 
 
-def test_openapi_lists_the_nine_operations(client):
+def test_openapi_lists_every_operation(client):
     spec = client.get("/openapi.json").json()
     operations = []
     for path, methods in spec["paths"].items():
@@ -49,6 +49,11 @@ def test_openapi_lists_the_nine_operations(client):
             "GET /badges/{badge_id}/profile",
             "POST /model/train",
             "GET /model/metrics",
+            "GET /patrols/routes",
+            "POST /patrols/routes",
+            "GET /patrols/shifts",
+            "GET /patrols/shifts/{shift_id}",
+            "GET /patrols/guards/{badge_id}/summary",
         ]
     )
     assert "ApiKey" in spec["components"]["securitySchemes"]

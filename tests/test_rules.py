@@ -22,6 +22,28 @@ def swipe(**overrides) -> Swipe:
     return Swipe(**base)
 
 
+def test_guard_night_entry_is_not_an_access_alert():
+    guard = swipe(
+        person_type="guard",
+        badge_id="GRD-001",
+        door_id="HC-C1",
+        zone="Isolation Suite",
+        zone_sensitivity="critical",
+        occurred_at=make_local(2026, 1, 21, 2, 14),
+    )
+    employee = swipe(
+        event_id=2,
+        door_id="HC-C1",
+        zone="Isolation Suite",
+        zone_sensitivity="critical",
+        occurred_at=make_local(2026, 1, 21, 2, 20),
+    )
+    hits = detect_rules([guard, employee])
+    assert len(hits) == 1
+    assert hits[0].badge_id == "EMP-001"
+    assert detect_off_hours([guard]) == []
+
+
 def test_off_hours_flags_night_grant_to_a_sensitive_zone():
     hits = detect_off_hours(
         [

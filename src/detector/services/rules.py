@@ -37,6 +37,9 @@ RULE_ORDER = {
 
 
 def detect_rules(swipes: list[Swipe]) -> list[RuleHit]:
+    # Guards are expected at doors, including sensitive rooms. Patrol scoring
+    # covers whether they walked the route. Access rules stay on everyone else.
+    swipes = [swipe for swipe in swipes if swipe.person_type != "guard"]
     grouped = _group_by_badge(swipes)
     hits: list[RuleHit] = []
     hits.extend(detect_off_hours(swipes))
@@ -50,6 +53,8 @@ def detect_rules(swipes: list[Swipe]) -> list[RuleHit]:
 def detect_off_hours(swipes: list[Swipe]) -> list[RuleHit]:
     hits: list[RuleHit] = []
     for swipe in swipes:
+        if swipe.person_type == "guard":
+            continue
         if swipe.result != "granted":
             continue
         if swipe.zone_sensitivity not in SENSITIVE_LEVELS:

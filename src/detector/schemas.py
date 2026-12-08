@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from detector.site import as_utc
 
-PersonType = Literal["employee", "contractor", "visitor"]
+PersonType = Literal["employee", "contractor", "visitor", "guard"]
 Sensitivity = Literal["low", "medium", "high", "critical"]
 Result = Literal["granted", "denied"]
 Severity = Literal["low", "medium", "high", "critical"]
@@ -147,3 +147,97 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     database: Literal["ok", "error"]
     model_loaded: bool
+
+
+class RouteStop(BaseModel):
+    door_id: str
+    zone: str
+    zone_sensitivity: Sensitivity
+
+
+class RouteCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80, examples=["Perimeter"])
+    expected_interval_minutes: int = Field(ge=30, le=240, examples=[90])
+    door_ids: list[str] = Field(min_length=2, max_length=12, examples=[["HC-A1", "HC-H1"]])
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("name is required")
+        return text
+
+    @field_validator("door_ids")
+    @classmethod
+    def unique_doors(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("door_ids cannot repeat")
+        return value
+
+
+class RouteRead(BaseModel):
+    id: int
+    name: str
+    expected_interval_minutes: int
+    door_ids: list[str]
+    stops: list[RouteStop]
+    created_at: datetime
+
+
+class PatrolShiftRead(BaseModel):
+    id: int
+    badge_id: str
+    route_id: int
+    route_name: str
+    starts_at: datetime
+    ends_at: datetime
+    coverage_pct: float | None
+    completed_rounds: int | None
+    expected_rounds: int | None
+    max_gap_minutes: float | None
+    average_round_minutes: float | None
+    route_order_adherence: float | None
+    sensitive_zone_coverage_pct: float | None
+    score: float | None = Field(default=None, ge=0, le=100)
+    finding_count: int
+
+
+class PatrolShiftPage(BaseModel):
+    items: list[PatrolShiftRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class TimelineSwipe(BaseModel):
+    event_id: int
+    occurred_at: datetime
+    door_id: str
+    zone: str
+    zone_sensitivity: str
+    result: Result
+    on_route: bool
+
+
+class PatrolShiftDetail(PatrolShiftRead):
+    findings: list[str]
+    timeline: list[TimelineSwipe]
+    alerts: list[AlertRead]
+
+
+class PatrolShiftTrend(BaseModel):
+    id: int
+    starts_at: datetime
+    ends_at: datetime
+    score: float | None
+    coverage_pct: float | None
+
+
+class GuardPatrolSummary(BaseModel):
+    badge_id: str
+    shift_count: int
+    average_score: float
+    lowest_score: float
+    highest_score: float
+    shifts: list[PatrolShiftTrend]

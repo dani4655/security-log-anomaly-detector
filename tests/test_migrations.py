@@ -15,5 +15,11 @@ def test_alembic_upgrade_on_sqlite(tmp_path, monkeypatch):
 
     command.upgrade(Config("alembic.ini"), "head")
     names = set(inspect(create_engine(url)).get_table_names())
-    assert {"events", "alerts", "alembic_version"} <= names
+    assert {
+        "events",
+        "alerts",
+        "patrol_routes",
+        "patrol_shifts",
+        "alembic_version",
+    } <= names
     get_settings.cache_clear()

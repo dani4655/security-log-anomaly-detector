@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from detector.config import get_settings
 from detector.db import Base
-from detector.models import Alert, Event
+from detector.models import Alert, Event, PatrolRoute, PatrolShift
 
 config = context.config
 if config.config_file_name is not None:
@@ -22,6 +22,8 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 assert Alert.__tablename__ == "alerts"
 assert Event.__tablename__ == "events"
+assert PatrolRoute.__tablename__ == "patrol_routes"
+assert PatrolShift.__tablename__ == "patrol_shifts"
 
 
 def run_migrations_offline() -> None:

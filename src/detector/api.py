@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from detector.auth import require_api_key
 from detector.config import get_settings
 from detector.db import get_session, session_scope
-from detector.models import Alert, Event
+from detector.models import Alert, Event, PatrolRoute, PatrolShift
 from detector.schemas import (
     AlertPage,
     AlertRead,
@@ -21,16 +21,26 @@ from detector.schemas import (
     BadgeProfile,
     EventBatch,
     EventCreate,
+    GuardPatrolSummary,
     HealthResponse,
     IngestResponse,
     MetricsResponse,
+    PatrolShiftDetail,
+    PatrolShiftPage,
+    PatrolShiftRead,
+    PatrolShiftTrend,
+    RouteCreate,
+    RouteRead,
+    RouteStop,
+    TimelineSwipe,
 )
 from detector.services.ingest import IngestError, catalog_errors, insert_events, parse_csv
 from detector.services.metrics import evaluate
 from detector.services.model import fit_bundle, model_path, save_bundle
-from detector.services.pipeline import events_frame, sync_alerts
+from detector.services.patrol import shift_alerts, shift_timeline, sync_patrols
+from detector.services.pipeline import events_frame, model_events, sync_alerts
 from detector.services.profiles import build_profile
-from detector.site import SITE_TIMEZONE, as_utc
+from detector.site import DOORS, SITE_TIMEZONE, as_utc
 
 MAX_CSV_BYTES = 5_000_000
 
@@ -197,13 +207,17 @@ def train_model(session: Session = Depends(get_session)) -> MetricsResponse:
     """Fit IsolationForest on stored events, rescore alerts, and return metrics."""
 
     settings = get_settings()
-    count = session.scalar(select(func.count()).select_from(Event)) or 0
-    if count < settings.min_train_events:
+    events = model_events(
+        list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
+    )
+    if len(events) < settings.min_train_events:
         raise HTTPException(
             status_code=400,
-            detail=f"Need at least {settings.min_train_events} events to train; found {count}.",
+            detail=(
+                f"Need at least {settings.min_train_events} non-guard events to train; "
+                f"found {len(events)}."
+            ),
         )
-    events = list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
     try:
         bundle = fit_bundle(events_frame(events))
     except ValueError as exc:
@@ -224,6 +238,161 @@ def model_metrics(session: Session = Depends(get_session)) -> MetricsResponse:
     if metrics is None:
         raise HTTPException(status_code=404, detail="No trained model. POST /model/train first.")
     return MetricsResponse.model_validate(metrics)
+
+
+@private_router.get("/patrols/routes", response_model=list[RouteRead], tags=["patrols"])
+def list_routes(session: Session = Depends(get_session)) -> list[RouteRead]:
+    """List patrol routes. A route is an ordered set of readers and an interval."""
+
+    rows = session.scalars(select(PatrolRoute).order_by(PatrolRoute.name, PatrolRoute.id)).all()
+    return [_route_read(row) for row in rows]
+
+
+@private_router.post(
+    "/patrols/routes",
+    response_model=RouteRead,
+    status_code=status.HTTP_201_CREATED,
+    tags=["patrols"],
+)
+def create_route(body: RouteCreate, session: Session = Depends(get_session)) -> RouteRead:
+    """Define a patrol route. Shifts that use it are scored on the next analysis."""
+
+    unknown = [door_id for door_id in body.door_ids if door_id not in DOORS]
+    if unknown:
+        known = ", ".join(sorted(DOORS))
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown door_id {unknown[0]}. Known doors: {known}",
+        )
+    taken = session.scalar(select(PatrolRoute.id).where(PatrolRoute.name == body.name))
+    if taken is not None:
+        raise HTTPException(status_code=409, detail="A route with that name already exists")
+    row = PatrolRoute(
+        name=body.name,
+        expected_interval_minutes=body.expected_interval_minutes,
+        door_ids=list(body.door_ids),
+    )
+    session.add(row)
+    session.flush()
+    return _route_read(row)
+
+
+@private_router.get("/patrols/shifts", response_model=PatrolShiftPage, tags=["patrols"])
+def list_shifts(
+    session: Session = Depends(get_session),
+    guard: str | None = Query(default=None, description="Guard badge id."),
+    on_date: date | None = Query(
+        default=None, alias="date", description="Site-local date the shift starts."
+    ),
+    min_score: float | None = Query(default=None, ge=0, le=100),
+    max_score: float | None = Query(default=None, ge=0, le=100),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> PatrolShiftPage:
+    """List scored shifts. Filter by guard, start date, and patrol score."""
+
+    if min_score is not None and max_score is not None and min_score > max_score:
+        raise HTTPException(status_code=422, detail="min_score cannot be greater than max_score")
+    filters = []
+    if guard:
+        filters.append(PatrolShift.badge_id == guard)
+    if on_date is not None:
+        start = datetime.combine(on_date, time.min, tzinfo=SITE_TIMEZONE).astimezone(UTC)
+        filters.append(PatrolShift.starts_at >= start)
+        filters.append(PatrolShift.starts_at < start + timedelta(days=1))
+    if min_score is not None:
+        filters.append(PatrolShift.score >= min_score)
+    if max_score is not None:
+        filters.append(PatrolShift.score <= max_score)
+    count_stmt = select(func.count()).select_from(PatrolShift)
+    list_stmt = (
+        select(PatrolShift, PatrolRoute)
+        .join(PatrolRoute, PatrolShift.route_id == PatrolRoute.id)
+        .order_by(PatrolShift.starts_at.desc(), PatrolShift.id.desc())
+    )
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+        list_stmt = list_stmt.where(*filters)
+    total = session.scalar(count_stmt) or 0
+    rows = session.execute(list_stmt.limit(limit).offset(offset)).all()
+    return PatrolShiftPage(
+        items=[_shift_read(shift, route) for shift, route in rows],
+        total=int(total),
+        limit=limit,
+        offset=offset,
+    )
+
+
+@private_router.get(
+    "/patrols/shifts/{shift_id}", response_model=PatrolShiftDetail, tags=["patrols"]
+)
+def get_shift(shift_id: int, session: Session = Depends(get_session)) -> PatrolShiftDetail:
+    """One shift: metrics, plain-language findings, swipe timeline, and patrol alerts."""
+
+    shift = session.get(PatrolShift, shift_id)
+    if shift is None:
+        raise HTTPException(status_code=404, detail="Shift not found")
+    route = session.get(PatrolRoute, shift.route_id)
+    if route is None:
+        raise HTTPException(status_code=404, detail="Route not found")
+    base = _shift_read(shift, route)
+    timeline = [
+        TimelineSwipe(
+            event_id=item["event_id"],
+            occurred_at=as_utc(item["occurred_at"]),
+            door_id=item["door_id"],
+            zone=item["zone"],
+            zone_sensitivity=item["zone_sensitivity"],
+            result=item["result"],
+            on_route=item["on_route"],
+        )
+        for item in shift_timeline(session, shift, route)
+    ]
+    return PatrolShiftDetail(
+        **base.model_dump(),
+        findings=list(shift.findings or []),
+        timeline=timeline,
+        alerts=[_alert_read(row) for row in shift_alerts(session, shift.id)],
+    )
+
+
+@private_router.get(
+    "/patrols/guards/{badge_id}/summary",
+    response_model=GuardPatrolSummary,
+    tags=["patrols"],
+)
+def guard_summary(badge_id: str, session: Session = Depends(get_session)) -> GuardPatrolSummary:
+    """Scores for one guard, oldest shift first, so a trend is visible."""
+
+    shifts = list(
+        session.scalars(
+            select(PatrolShift)
+            .where(PatrolShift.badge_id == badge_id)
+            .order_by(PatrolShift.starts_at, PatrolShift.id)
+        )
+    )
+    if not shifts:
+        raise HTTPException(status_code=404, detail="No patrol shifts for this badge")
+    scores = [shift.score for shift in shifts if shift.score is not None]
+    if not scores:
+        raise HTTPException(status_code=404, detail="Shifts exist but have not been scored")
+    return GuardPatrolSummary(
+        badge_id=badge_id,
+        shift_count=len(shifts),
+        average_score=round(sum(scores) / len(scores), 1),
+        lowest_score=min(scores),
+        highest_score=max(scores),
+        shifts=[
+            PatrolShiftTrend(
+                id=shift.id,
+                starts_at=as_utc(shift.starts_at),
+                ends_at=as_utc(shift.ends_at),
+                score=shift.score,
+                coverage_pct=shift.coverage_pct,
+            )
+            for shift in shifts
+        ],
+    )
 
 
 def coerce_events(payload: object) -> list[EventCreate]:
@@ -249,6 +418,7 @@ def _store_events(session: Session, events: list[EventCreate], source: str) -> I
         )
     rows = insert_events(session, events, source=source)
     created = sync_alerts(session)
+    created += sync_patrols(session)
     return IngestResponse(
         inserted=len(rows), event_ids=[row.id for row in rows], alerts_created=created
     )
@@ -271,6 +441,45 @@ def _alert_read(row: Alert) -> AlertRead:
         note=row.note,
         created_at=as_utc(row.created_at),
         updated_at=as_utc(row.updated_at),
+    )
+
+
+def _route_read(row: PatrolRoute) -> RouteRead:
+    stops = []
+    for door_id in row.door_ids:
+        door = DOORS.get(door_id)
+        if door is None:
+            continue
+        stops.append(
+            RouteStop(door_id=door.door_id, zone=door.zone, zone_sensitivity=door.zone_sensitivity)  # type: ignore[arg-type]
+        )
+    return RouteRead(
+        id=row.id,
+        name=row.name,
+        expected_interval_minutes=row.expected_interval_minutes,
+        door_ids=list(row.door_ids),
+        stops=stops,
+        created_at=as_utc(row.created_at),
+    )
+
+
+def _shift_read(shift: PatrolShift, route: PatrolRoute) -> PatrolShiftRead:
+    return PatrolShiftRead(
+        id=shift.id,
+        badge_id=shift.badge_id,
+        route_id=shift.route_id,
+        route_name=route.name,
+        starts_at=as_utc(shift.starts_at),
+        ends_at=as_utc(shift.ends_at),
+        coverage_pct=shift.coverage_pct,
+        completed_rounds=shift.completed_rounds,
+        expected_rounds=shift.expected_rounds,
+        max_gap_minutes=shift.max_gap_minutes,
+        average_round_minutes=shift.average_round_minutes,
+        route_order_adherence=shift.route_order_adherence,
+        sensitive_zone_coverage_pct=shift.sensitive_zone_coverage_pct,
+        score=shift.score,
+        finding_count=len(shift.findings or []),
     )
 
 

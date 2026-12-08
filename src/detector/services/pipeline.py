@@ -16,7 +16,7 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from detector.domain import RuleHit, Swipe
+from detector.domain import PATROL_DETECTORS, RuleHit, Swipe
 from detector.models import Alert, Event
 from detector.services.model import (
     corroboration_sentence,
@@ -41,7 +41,9 @@ MODEL_AGREE_MIN_SCORE = 0.6
 
 
 def sync_alerts(session: Session) -> int:
-    events = list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
+    events = model_events(
+        list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
+    )
     swipes = [to_swipe(event) for event in events]
     hits = detect_rules(swipes)
     bundle = load_bundle()
@@ -49,7 +51,7 @@ def sync_alerts(session: Session) -> int:
         scored = score_event_frame(bundle, events_frame(events))
         hits = _apply_model(hits, swipes, scored, bundle["reference"])
     _decorate(hits, swipes)
-    created = _upsert(session, hits)
+    created = _upsert(session, hits, family="access")
     logger.info(
         "detection finished events=%s alerts_created=%s model=%s",
         len(events),
@@ -57,6 +59,16 @@ def sync_alerts(session: Session) -> int:
         bundle is not None,
     )
     return created
+
+
+def model_events(events: list[Event]) -> list[Event]:
+    """Occupant swipes the forest and the access rules are fit on.
+
+    A guard's job is to be at the readers. Those swipes are scored by patrol
+    analysis instead, so they do not move the occupant model.
+    """
+
+    return [event for event in events if event.person_type != "guard"]
 
 
 def events_frame(events: list[Event]) -> pd.DataFrame:
@@ -93,7 +105,16 @@ def fingerprint(hit: RuleHit) -> str:
     rules = ",".join(sorted(hit.basis_rules()))
     event_ids = ",".join(str(event_id) for event_id in sorted(set(hit.event_ids)))
     raw = f"{hit.badge_id}|{rules}|{event_ids}"
+    if hit.identity:
+        raw = f"{raw}|{hit.identity}"
     return hashlib.sha256(raw.encode()).hexdigest()[:40]
+
+
+def alert_family(detectors: list[str] | None) -> str:
+    names = set(detectors or [])
+    if names and names <= PATROL_DETECTORS:
+        return "patrol"
+    return "access"
 
 
 def _apply_model(
@@ -199,17 +220,26 @@ def _decorate(hits: list[RuleHit], swipes: list[Swipe]) -> None:
         hit.occurred_at = max(swipe.occurred_at for swipe in chosen)
 
 
-def _upsert(session: Session, hits: list[RuleHit]) -> int:
+def replace_alerts(session: Session, hits: list[RuleHit], *, family: str) -> int:
+    """Insert hits for one alert family and delete stale open rows in that family."""
+
+    return _upsert(session, hits, family=family)
+
+
+def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
     existing = {row.fingerprint: row for row in session.scalars(select(Alert))}
     seen: set[str] = set()
     created = 0
     now = datetime.now(UTC)
     for hit in hits:
-        if hit.occurred_at is None or not hit.event_ids:
+        if hit.occurred_at is None:
+            continue
+        if not hit.event_ids and hit.patrol_shift_id is None:
             continue
         token = fingerprint(hit)
         seen.add(token)
         score = round(min(1.0, max(0.0, float(hit.score))), 4)
+        event_ids = [int(event_id) for event_id in hit.event_ids]
         if token in existing:
             row = existing[token]
             if row.status == "open":
@@ -217,11 +247,12 @@ def _upsert(session: Session, hits: list[RuleHit]) -> int:
                 row.score = score
                 row.reasons = list(hit.reasons)
                 row.detectors = list(hit.rules)
-                row.event_ids = [int(event_id) for event_id in hit.event_ids]
+                row.event_ids = event_ids
                 row.zone = hit.zone
                 row.door_id = hit.door_id
                 row.zone_sensitivity = hit.zone_sensitivity
                 row.occurred_at = hit.occurred_at
+                row.patrol_shift_id = hit.patrol_shift_id
                 row.updated_at = now
             continue
         session.add(
@@ -235,8 +266,9 @@ def _upsert(session: Session, hits: list[RuleHit]) -> int:
                 score=score,
                 reasons=list(hit.reasons),
                 detectors=list(hit.rules),
-                event_ids=[int(event_id) for event_id in hit.event_ids],
+                event_ids=event_ids,
                 occurred_at=hit.occurred_at,
+                patrol_shift_id=hit.patrol_shift_id,
                 status="open",
                 note=None,
                 created_at=now,
@@ -245,6 +277,8 @@ def _upsert(session: Session, hits: list[RuleHit]) -> int:
         )
         created += 1
     for token, row in existing.items():
+        if alert_family(row.detectors) != family:
+            continue
         if token not in seen and row.status == "open":
             session.delete(row)
     session.flush()

@@ -18,6 +18,16 @@ class Swipe:
     result: str
 
 
+PATROL_DETECTORS = frozenset(
+    {
+        "no_patrol_in_shift",
+        "patrol_gap",
+        "zone_not_patrolled",
+        "rushed_round",
+    }
+)
+
+
 @dataclass
 class RuleHit:
     badge_id: str
@@ -31,6 +41,8 @@ class RuleHit:
     zone_sensitivity: str = "low"
     occurred_at: datetime | None = None
     fingerprint_rules: list[str] = field(default_factory=list)
+    identity: str = ""
+    patrol_shift_id: int | None = None
 
     def basis_rules(self) -> list[str]:
         """Rule names that identify the alert, ignoring model corroboration.

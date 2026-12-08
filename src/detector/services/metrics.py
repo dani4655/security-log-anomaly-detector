@@ -7,15 +7,17 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from detector.domain import PATROL_DETECTORS
 from detector.models import Alert, Event
 from detector.services.model import load_bundle
 
 EVALUATION_NOTE = (
     "Precision, recall, and F1 are event-level scores against planted labels "
     "on the events stored in this database. A planted event counts as detected "
-    "when its id appears on any alert. The forest is fit on those same events, "
-    "so this is an in-sample check that the detector recovers known cases, not "
-    "a held-out evaluation on a live building."
+    "when its id appears on an access alert. Patrol-quality alerts are not "
+    "access detections and are left out of this score. The forest is fit on "
+    "the non-guard events, so this is an in-sample check that the detector "
+    "recovers known cases, not a held-out evaluation on a live building."
 )
 
 
@@ -46,6 +48,8 @@ def evaluate(session: Session) -> dict | None:
     alerts = list(session.scalars(select(Alert)))
     flagged: set[int] = set()
     for alert in alerts:
+        if set(alert.detectors or []) <= PATROL_DETECTORS and alert.detectors:
+            continue
         for event_id in alert.event_ids or []:
             flagged.add(int(event_id))
     planted = {event.id for event in events if event.planted_anomaly}

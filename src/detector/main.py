@@ -14,12 +14,15 @@ from detector.db import session_scope
 from detector.seed import ensure_demo_data
 
 DESCRIPTION = """
-Detects anomalous physical-access badge events for a fictional campus.
+Detects anomalous physical-access badge events for a fictional campus, and
+scores guard patrols from the same readers.
 
 Security operations teams cannot read every swipe. This service stores the
-log, applies rules an analyst can explain, and scores each swipe with an
-IsolationForest trained on per-badge features. Every alert has a severity,
-a score, and a plain-language reason.
+log, applies rules an analyst can explain, and scores each occupant swipe
+with an IsolationForest trained on per-badge features. Guard shifts are
+scored separately: coverage, gaps, route order, and sensitive rooms, using
+the doors the guard opened. Every alert has a severity, a score, and a
+plain-language reason.
 
 The demo campus, badges, and labels are synthetic. Nothing here is deployed.
 Planted labels are used only to compute precision and recall. They are not
@@ -50,6 +53,10 @@ def create_app() -> FastAPI:
             {"name": "alerts", "description": "Review alerts and record analyst decisions."},
             {"name": "badges", "description": "Per-badge activity profile."},
             {"name": "model", "description": "Train IsolationForest and read evaluation metrics."},
+            {
+                "name": "patrols",
+                "description": "Routes and per-shift patrol quality from badge readers.",
+            },
         ],
     )
     app.include_router(public_router)
