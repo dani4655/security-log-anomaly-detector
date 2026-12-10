@@ -34,10 +34,10 @@ from detector.schemas import (
     RouteStop,
     TimelineSwipe,
 )
-from detector.services.ingest import IngestError, catalog_errors, insert_events, parse_csv
+from detector.services.ingest import IngestError, parse_csv, store_and_score
 from detector.services.metrics import evaluate
 from detector.services.model import fit_bundle, model_path, save_bundle
-from detector.services.patrol import shift_alerts, shift_timeline, sync_patrols
+from detector.services.patrol import shift_alerts, shift_timeline
 from detector.services.pipeline import events_frame, model_events, sync_alerts
 from detector.services.profiles import build_profile
 from detector.site import DOORS, SITE_TIMEZONE, as_utc
@@ -232,7 +232,12 @@ def train_model(session: Session = Depends(get_session)) -> MetricsResponse:
 
 @private_router.get("/model/metrics", response_model=MetricsResponse, tags=["model"])
 def model_metrics(session: Session = Depends(get_session)) -> MetricsResponse:
-    """Precision, recall, and F1 of current alerts against planted labels."""
+    """Precision, recall, and F1 of current alerts against planted labels.
+
+    The same payload includes Kafka consumer counters. Those counters stay at
+    zero until `python -m detector.consumer` has handled a message. This route
+    still returns 404 when no model has been trained.
+    """
 
     metrics = evaluate(session)
     if metrics is None:
@@ -410,18 +415,10 @@ def coerce_events(payload: object) -> list[EventCreate]:
 def _store_events(session: Session, events: list[EventCreate], source: str) -> IngestResponse:
     if not events:
         raise HTTPException(status_code=400, detail="No events to store")
-    errors = catalog_errors(events)
-    if errors:
-        raise HTTPException(
-            status_code=422,
-            detail={"message": "Events do not match the site catalog", "errors": errors[:20]},
-        )
-    rows = insert_events(session, events, source=source)
-    created = sync_alerts(session)
-    created += sync_patrols(session)
-    return IngestResponse(
-        inserted=len(rows), event_ids=[row.id for row in rows], alerts_created=created
-    )
+    try:
+        return store_and_score(session, events, source=source)
+    except IngestError as exc:
+        raise _ingest_http(exc) from exc
 
 
 def _alert_read(row: Alert) -> AlertRead:

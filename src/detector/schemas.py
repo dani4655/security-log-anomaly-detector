@@ -141,6 +141,22 @@ class MetricsResponse(BaseModel):
     contamination: float | None = None
     features: list[str] | None = None
     evaluation_note: str
+    kafka_consumed: int = Field(
+        default=0,
+        description="Gate messages newly stored from Kafka.",
+    )
+    kafka_deduped: int = Field(
+        default=0,
+        description="Redeliveries skipped because eventId was already stored.",
+    )
+    kafka_dlq: int = Field(
+        default=0,
+        description="Messages published to the site.gate-events.dlq topic.",
+    )
+    kafka_consumer_lag: int | None = Field(
+        default=None,
+        description="Last consumer lag sample, in messages, summed across assigned partitions.",
+    )
 
 
 class HealthResponse(BaseModel):

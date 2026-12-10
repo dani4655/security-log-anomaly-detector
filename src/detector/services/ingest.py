@@ -11,7 +11,9 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from detector.models import Event
-from detector.schemas import EventCreate
+from detector.schemas import EventCreate, IngestResponse
+from detector.services.patrol import sync_patrols
+from detector.services.pipeline import sync_alerts
 from detector.site import DOORS, as_utc, get_door
 
 REQUIRED_COLUMNS = (
@@ -56,6 +58,31 @@ def catalog_errors(events: list[EventCreate]) -> list[dict]:
         except ValueError as exc:
             errors.append({"index": index, "message": str(exc)})
     return errors
+
+
+def store_and_score(session: Session, events: list[EventCreate], source: str) -> IngestResponse:
+    """Validate against the door catalog, store the swipes, and rescore alerts.
+
+    `POST /events` and the Kafka consumer both call this. The caller owns the
+    transaction. An empty list is the HTTP layer's concern and is not accepted
+    here.
+    """
+
+    errors = catalog_errors(events)
+    if errors:
+        raise IngestError(
+            "Events do not match the site catalog",
+            status_code=422,
+            errors=errors,
+        )
+    rows = insert_events(session, events, source=source)
+    created = sync_alerts(session)
+    created += sync_patrols(session)
+    return IngestResponse(
+        inserted=len(rows),
+        event_ids=[row.id for row in rows],
+        alerts_created=created,
+    )
 
 
 def insert_events(session: Session, events: list[EventCreate], source: str) -> list[Event]:

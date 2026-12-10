@@ -21,6 +21,7 @@ dependencies = [
     "numpy>=2.0",
     "joblib>=1.4",
     "python-multipart>=0.0.12",
+    "aiokafka>=0.12",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +29,7 @@ dev = [
     "pytest>=8.3",
     "httpx>=0.27",
     "ruff>=0.8",
+    "testcontainers>=4.9",
 ]
 
 [tool.setuptools.packages.find]
@@ -49,6 +51,9 @@ known-first-party = ["detector"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "kafka: integration test that starts a Kafka broker with Testcontainers",
+]
 filterwarnings = [
     "ignore:Using `httpx` with `starlette.testclient`",
 ]
