@@ -49,6 +49,25 @@ flowchart LR
   Analyst -->|acknowledge or false positive| Alerts
 ```
 
+Gate events can also arrive from [site-access-manager](https://github.com/dani4655/site-access-manager).
+That service commits the gate decision and an outbox row in one database transaction,
+and a relay copies the row to Kafka. This detector's consumer is a separate
+process. It is off unless `KAFKA_ENABLED=true`.
+
+```mermaid
+flowchart LR
+  SAM[Site Access Manager]
+  Outbox[(outbox_event)]
+  Kafka[Kafka site.gate-events]
+  Consumer[detector.consumer]
+  Detector[Detector ingest and scoring]
+  DB[(PostgreSQL)]
+  Alerts[Alerts]
+
+  SAM --> Outbox --> Kafka --> Consumer --> Detector --> DB
+  Detector --> Alerts --> DB
+```
+
 Glassmere Campus is a fictional site plan: ten doors, coordinates in meters, and a
 brisk indoor pace of 3 m/s. Rules use that plan. The forest never sees the planted
 labels.
@@ -128,6 +147,70 @@ Regenerate the CSV on its own:
 python scripts/generate_logs.py --output data/synthetic_badge_events.csv --seed 42
 ```
 
+## Real-time gate events
+
+`python -m detector.consumer` subscribes to `site.gate-events`. Each record is
+mapped onto `EventCreate` with the v1 field table in site-access-manager
+`docs/events.md`, then stored and scored by the same function as `POST /events`.
+`eventId` is read from the Kafka header of that name, and from the payload when
+the header is missing. A second delivery of the same id is skipped.
+`processed_events` (Alembic `0003_processed_events`) stores that Kafka id. The
+detector still assigns its own integer id when it stores the swipe.
+
+Malformed JSON and any `schemaVersion` other than `1` are published to
+`site.gate-events.dlq` with an `error-reason` header. A catalog rejection takes
+the same path, because retrying it would never succeed. A transient database
+error is retried with exponential backoff, and the offset stays uncommitted
+until the write succeeds. Delivery is at least once. The dedupe makes that safe.
+
+`GET /model/metrics` adds `kafka_consumed`, `kafka_deduped`, `kafka_dlq`, and
+`kafka_consumer_lag` once a model has been trained. The route is still 404
+before that. The demo seed trains a model on startup, so the counters are on
+that payload. `kafka_consumer_lag` is the last sample of messages still unread,
+summed across the partitions the consumer has assigned.
+
+`KAFKA_ENABLED` defaults to false. The API process does not connect to a broker.
+The compose demo above is unchanged.
+
+### End-to-end
+
+Stop the demo compose first if it is using ports 8000 or 9092. Then:
+
+```bash
+docker compose -f docker-compose.e2e.yml up --build
+```
+
+Kafka is a single node in KRaft mode. The API loads the synthetic seed. The
+consumer joins `site.gate-events`. The `swipe` container publishes one
+contract-compliant `gate.entry` for synthetic person `1042` at the Isolation
+Suite (`HC-C1`) at 02:14 America/Chicago, then prints the alert. The rule is
+`off_hours_sensitive`. The same event id is reused, so running the script again
+counts as a duplicate.
+
+From the host, against that stack:
+
+```bash
+python scripts/e2e_after_hours_swipe.py
+```
+
+`KAFKA_BOOTSTRAP_SERVERS` defaults to `localhost:9092`, `DETECTOR_URL` to
+`http://localhost:8000`, and `API_KEY` to `demo-api-key`.
+
+Site Access Manager is optional:
+
+```bash
+docker compose -f docker-compose.e2e.yml --profile sam up --build
+```
+
+The `sam` service is built from `https://github.com/dani4655/site-access-manager`.
+Its relay writes the outbox to this broker. A check-in there carries that
+service's zone code and gate name. The detector catalog is the Glassmere door
+list, so the consumer publishes those records to `site.gate-events.dlq`. The
+check-in timestamp is the server clock, and staffed hours are 06:00–20:00
+America/Chicago, so a daytime check-in would not trip the off-hours rule. The
+swipe script is the path that produces a flagged anomaly. Nothing in either
+repository is deployed.
+
 ## API
 
 | Method | Path | Purpose |
@@ -140,7 +223,7 @@ python scripts/generate_logs.py --output data/synthetic_badge_events.csv --seed 
 | PATCH | `/alerts/{id}` | Acknowledge, or mark false positive with a note |
 | GET | `/badges/{id}/profile` | Hours, zones, denial rate, open alerts |
 | POST | `/model/train` | Fit the forest on stored events and rescore |
-| GET | `/model/metrics` | Precision, recall, F1 against planted labels |
+| GET | `/model/metrics` | Precision, recall, F1, and Kafka consumer counters |
 | GET | `/patrols/routes` | List patrol routes |
 | POST | `/patrols/routes` | Define a route: ordered readers and an interval |
 | GET | `/patrols/shifts` | List scored shifts; filter by guard, date, and score |
@@ -388,22 +471,30 @@ ruff format --check .
 pytest
 ```
 
-GitHub Actions on pull requests runs ruff, pytest, and `docker build`.
+GitHub Actions on pull requests runs ruff, pytest, and `docker build`. The
+Kafka broker test is skipped in the unit job. The docker job runs it with
+Testcontainers:
+
+```bash
+REQUIRE_KAFKA_INTEGRATION=true pytest tests/test_kafka_integration.py
+```
 
 ## Layout
 
 ```
-src/detector/            FastAPI app, models, seed, synthetic log
+src/detector/            FastAPI app, models, seed, synthetic log, Kafka consumer
 src/detector/services/   rules, features, forest, patrol scores, alert pipeline
 scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
+scripts/e2e_after_hours_swipe.py contract-compliant swipe against the e2e stack
 alembic/                 Postgres migrations
-tests/                   rules, patrol metrics, API, recall, migration
+docker-compose.e2e.yml   Kafka, detector, consumer, optional site-access-manager
+tests/                   rules, patrol metrics, API, recall, migration, Kafka
 ```
 
 ## Limitations
 
-- Detection rebuilds alerts from the stored log. It is not a streaming consumer.
+- Each ingest, including a Kafka message, rebuilds open alerts from the stored log. The consumer is a separate process and connects only when `KAFKA_ENABLED` is true.
 - Metrics are in-sample on a synthetic month, not a held-out or production evaluation.
 - False-positive notes do not update the model.
 - The model file lives on local disk for a single API process.

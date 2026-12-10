@@ -13,7 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from detector.config import get_settings
 from detector.db import Base
-from detector.models import Alert, Event, PatrolRoute, PatrolShift
+from detector.models import (
+    Alert,
+    Event,
+    KafkaConsumerMetric,
+    PatrolRoute,
+    PatrolShift,
+    ProcessedEvent,
+)
 
 config = context.config
 if config.config_file_name is not None:
@@ -22,8 +29,10 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 assert Alert.__tablename__ == "alerts"
 assert Event.__tablename__ == "events"
+assert KafkaConsumerMetric.__tablename__ == "kafka_consumer_metrics"
 assert PatrolRoute.__tablename__ == "patrol_routes"
 assert PatrolShift.__tablename__ == "patrol_shifts"
+assert ProcessedEvent.__tablename__ == "processed_events"
 
 
 def run_migrations_offline() -> None:
