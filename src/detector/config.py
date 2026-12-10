@@ -21,6 +21,15 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     synthetic_seed: int = 42
     min_train_events: int = 80
+    # Off by default so the API, the tests, and the demo compose start with no broker.
+    kafka_enabled: bool = False
+    kafka_bootstrap_servers: str = "localhost:9092"
+    kafka_group_id: str = "security-log-anomaly-detector"
+    kafka_client_id: str = "detector-consumer"
+    kafka_topic: str = "site.gate-events"
+    kafka_dlq_topic: str = "site.gate-events.dlq"
+    kafka_retry_min_seconds: float = 0.5
+    kafka_retry_max_seconds: float = 30.0
 
 
 @lru_cache

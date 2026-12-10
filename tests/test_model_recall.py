@@ -34,8 +34,13 @@ def test_recall_on_planted_anomalies(client, auth_headers):
     for name in RULE_TYPES:
         assert body["by_type"][name]["recall"] == 1.0, body["by_type"]
     assert "in-sample" in body["evaluation_note"]
+    assert body["kafka_consumed"] == 0
+    assert body["kafka_deduped"] == 0
+    assert body["kafka_dlq"] == 0
+    assert body["kafka_consumer_lag"] is None
 
     metrics = client.get("/model/metrics", headers=auth_headers)
     assert metrics.status_code == 200
     assert metrics.json()["recall"] == body["recall"]
     assert metrics.json()["f1"] == body["f1"]
+    assert metrics.json()["kafka_consumed"] == 0

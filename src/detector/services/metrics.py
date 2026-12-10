@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from detector.domain import PATROL_DETECTORS
 from detector.models import Alert, Event
+from detector.services.kafka_metrics import kafka_snapshot
 from detector.services.model import load_bundle
 
 EVALUATION_NOTE = (
@@ -93,4 +94,5 @@ def evaluate(session: Session) -> dict | None:
         "contamination": bundle.get("contamination"),
         "features": bundle.get("feature_names"),
         "evaluation_note": EVALUATION_NOTE,
+        **kafka_snapshot(session),
     }

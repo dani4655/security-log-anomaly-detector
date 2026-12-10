@@ -1,4 +1,4 @@
-"""Persistence models for badge events, alerts, and patrol assignments.
+"""Persistence models for badge events, alerts, patrol assignments, and Kafka dedupe.
 
 `planted_anomaly` is an evaluation label that ships with the synthetic log.
 Detectors must not read it. Metrics reads it after alerts are written.
@@ -88,3 +88,29 @@ class PatrolShift(Base):
     score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
     findings: Mapped[list[str]] = mapped_column(JSON, default=list)
     analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProcessedEvent(Base):
+    """Kafka eventId values that have already been ingested.
+
+    The detector's own integer event id is assigned on insert and is not this
+    value. A redelivery of the same eventId is skipped.
+    """
+
+    __tablename__ = "processed_events"
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class KafkaConsumerMetric(Base):
+    """Singleton counters written by the consumer and read by GET /model/metrics."""
+
+    __tablename__ = "kafka_consumer_metrics"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    consumed: Mapped[int] = mapped_column(Integer, default=0)
+    deduped: Mapped[int] = mapped_column(Integer, default=0)
+    dlq: Mapped[int] = mapped_column(Integer, default=0)
+    lag: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
