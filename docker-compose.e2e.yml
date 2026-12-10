@@ -2,9 +2,9 @@
 # `swipe` publishes one synthetic after-hours event and prints the alert.
 #
 # Site Access Manager is the `sam` profile. It builds from
-# https://github.com/dani4655/site-access-manager and publishes its own outbox
-# to the same broker. Its zone codes are not this detector's door catalog, so
-# those messages are dead-lettered. The swipe service is what the detector flags.
+# https://github.com/dani4655/site-access-manager and publishes its outbox to
+# this broker. sam-checkin admits permit PRM-2026-10004 at Gate A. The consumer
+# maps that PRODUCTION read onto GA-PRODUCTION and stores it.
 #
 # Nothing in this file is deployed.
 
@@ -157,6 +157,24 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+
+  sam-checkin:
+    profiles: ["sam"]
+    build: .
+    entrypoint: ["python", "scripts/e2e_sam_checkin.py"]
+    environment:
+      SAM_URL: http://sam:8080
+      DETECTOR_URL: http://api:8000
+      API_KEY: demo-api-key
+      CHECKIN_TIMEOUT_SECONDS: "180"
+    depends_on:
+      sam:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      consumer:
+        condition: service_started
+    restart: "no"
 
 volumes:
   e2e_pg:

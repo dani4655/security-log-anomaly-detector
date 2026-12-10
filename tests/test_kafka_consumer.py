@@ -111,12 +111,46 @@ def test_malformed_json_and_unknown_version_go_to_the_dlq(database):
         assert kafka_snapshot(session)["kafka_dlq"] == 2
 
 
+def test_sam_cleanroom_event_is_ingested_and_scored(database):
+    """A demo-seed zone code and gate name are stored and scored, not dead-lettered."""
+
+    publisher = _Publisher()
+    payload = {
+        "schemaVersion": 1,
+        "eventId": "91aa0c44-7b10-4f5e-9c2a-11b0c0ffee01",
+        "eventType": "gate.entry",
+        "occurredAt": "2026-01-21T08:14:00Z",
+        "siteZone": "CLEANROOM",
+        "readerId": "Gate A",
+        "personRef": "15",
+        "result": "granted",
+        "reason": None,
+        "personType": "visitor",
+        "zoneSensitivity": "high",
+    }
+    record = _record(payload, [("eventId", payload["eventId"].encode())])
+
+    assert asyncio.run(handle_record(record, publish_dlq=publisher)) == "ingested"
+    assert publisher.sent == []
+    with session_scope() as session:
+        stored = session.scalars(select(Event)).one()
+        alert = session.scalars(select(Alert)).one()
+    assert stored.badge_id == "15"
+    assert stored.door_id == "GA-CLEANROOM"
+    assert stored.zone == "CLEANROOM"
+    assert stored.zone_sensitivity == "high"
+    assert stored.source == "kafka"
+    assert "off_hours_sensitive" in alert.detectors
+    assert alert.severity == "high"
+    assert alert.zone == "CLEANROOM"
+
+
 def test_catalog_mismatch_is_dead_lettered_and_not_stored(database):
     publisher = _Publisher()
     payload = after_hours_demo_payload()
-    payload["readerId"] = "Gate A"
-    payload["siteZone"] = "PRODUCTION"
-    payload["zoneSensitivity"] = "medium"
+    payload["readerId"] = "Side Door"
+    payload["siteZone"] = "NOWHERE"
+    payload["zoneSensitivity"] = "low"
     record = _record(payload, [("eventId", DEMO_EVENT_ID.encode())])
 
     disposition = asyncio.run(handle_record(record, publish_dlq=publisher))

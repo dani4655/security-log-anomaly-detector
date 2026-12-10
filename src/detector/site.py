@@ -46,6 +46,43 @@ class Door:
     y_m: float
 
 
+# Site-access-manager demo seed (V1000) and docs/events.md. Sensitivity is the
+# contract translation of PUBLIC, CONTROLLED, RESTRICTED, and CRITICAL. HFC is
+# the demo site code, used when a gate read has no zone. One gate serves every
+# zone, so each pair is its own reader.
+SAM_ZONES = (
+    ("LOBBY", "low", 0.0),
+    ("PRODUCTION", "medium", 90.0),
+    ("CLEANROOM", "high", 210.0),
+    ("DATA_HALL", "critical", 460.0),
+    ("HFC", "low", -30.0),
+)
+SAM_GATES = (
+    ("Gate A", "GA", 200.0),
+    ("Gate B", "GB", 260.0),
+)
+
+
+def sam_doors() -> list[Door]:
+    doors: list[Door] = []
+    for _reader, prefix, y_m in SAM_GATES:
+        for zone, sensitivity, x_m in SAM_ZONES:
+            doors.append(Door(f"{prefix}-{zone}", zone, sensitivity, x_m, y_m))
+    return doors
+
+
+def sam_reader(reader_id: str, site_zone: str) -> Door | None:
+    """Catalog door for a SAM gate name and zone code, if this demo defines one."""
+
+    for reader, prefix, y_m in SAM_GATES:
+        if reader != reader_id:
+            continue
+        for zone, sensitivity, x_m in SAM_ZONES:
+            if zone == site_zone:
+                return Door(f"{prefix}-{zone}", zone, sensitivity, x_m, y_m)
+    return None
+
+
 def _catalog() -> dict[str, Door]:
     doors = [
         Door("HC-A1", "Atrium", "low", 0, 0),
@@ -58,6 +95,7 @@ def _catalog() -> dict[str, Door]:
         Door("HC-H1", "Server Hall", "high", 460, 15),
         Door("HC-H2", "Records Cage", "high", 490, 70),
         Door("HC-C1", "Isolation Suite", "critical", 510, -35),
+        *sam_doors(),
     ]
     return {door.door_id: door for door in doors}
 

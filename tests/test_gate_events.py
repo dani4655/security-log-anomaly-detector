@@ -14,6 +14,7 @@ from detector.services.gate_events import (
     after_hours_demo_payload,
     parse_gate_event,
 )
+from detector.site import DOORS, SAM_GATES, SAM_ZONES, sam_reader
 
 ENTRY = {
     "schemaVersion": 1,
@@ -39,7 +40,7 @@ def test_gate_entry_matches_the_v1_contract():
     assert event_id == ENTRY["eventId"]
     assert event.badge_id == "42"
     assert event.person_type == "visitor"
-    assert event.door_id == "Gate A"
+    assert event.door_id == "GA-PRODUCTION"
     assert event.zone == "PRODUCTION"
     assert event.zone_sensitivity == "medium"
     assert event.result == "granted"
@@ -122,6 +123,70 @@ def test_result_must_match_the_event_type():
         _parse(payload)
     except MappingError as exc:
         assert exc.reason == "malformed message: result does not match eventType"
+    else:
+        raise AssertionError("expected MappingError")
+
+
+def test_every_sam_seed_pair_is_in_the_door_catalog():
+    for reader, _prefix, _y in SAM_GATES:
+        for zone, sensitivity, _x in SAM_ZONES:
+            door = sam_reader(reader, zone)
+            assert door is not None
+            assert DOORS[door.door_id] == door
+            assert door.zone == zone
+            assert door.zone_sensitivity == sensitivity
+
+
+def test_sam_seed_zones_map_onto_catalog_readers():
+    production = {**ENTRY, "siteZone": "PRODUCTION", "zoneSensitivity": "medium"}
+    _, event = _parse(production)
+    assert event.door_id == "GA-PRODUCTION"
+    assert event.zone == "PRODUCTION"
+    assert event.zone_sensitivity == "medium"
+
+    cleanroom = {
+        **ENTRY,
+        "readerId": "Gate A",
+        "siteZone": "CLEANROOM",
+        "zoneSensitivity": "high",
+    }
+    _, event = _parse(cleanroom)
+    assert event.door_id == "GA-CLEANROOM"
+    assert event.zone_sensitivity == "high"
+
+    data_hall = {
+        **ENTRY,
+        "readerId": "Gate B",
+        "siteZone": "DATA_HALL",
+        "zoneSensitivity": "critical",
+    }
+    _, event = _parse(data_hall)
+    assert event.door_id == "GB-DATA_HALL"
+    assert event.zone == "DATA_HALL"
+
+    # A gate read with no zone uses the demo site code and low sensitivity.
+    perimeter = {
+        **ENTRY,
+        "eventType": "gate.denied",
+        "result": "denied",
+        "reason": "WATCHLIST_DENY",
+        "readerId": "Gate B",
+        "siteZone": "HFC",
+        "zoneSensitivity": "low",
+    }
+    _, event = _parse(perimeter)
+    assert event.door_id == "GB-HFC"
+    assert event.zone == "HFC"
+    assert event.zone_sensitivity == "low"
+    assert event.anomaly_type == "WATCHLIST_DENY"
+
+
+def test_sam_sensitivity_must_match_the_zone():
+    payload = {**ENTRY, "siteZone": "CLEANROOM", "zoneSensitivity": "low"}
+    try:
+        _parse(payload)
+    except MappingError as exc:
+        assert exc.reason == "zoneSensitivity low does not match CLEANROOM (high)"
     else:
         raise AssertionError("expected MappingError")
 

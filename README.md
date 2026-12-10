@@ -70,7 +70,8 @@ flowchart LR
 
 Glassmere Campus is a fictional site plan: ten doors, coordinates in meters, and a
 brisk indoor pace of 3 m/s. Rules use that plan. The forest never sees the planted
-labels.
+labels. Site-access-manager's demo gates are extra readers on the same plan, listed
+after this table.
 
 | Door | Zone | Sensitivity |
 | --- | --- | --- |
@@ -84,6 +85,26 @@ labels.
 | HC-H1 | Server Hall | high |
 | HC-H2 | Records Cage | high |
 | HC-C1 | Isolation Suite | critical |
+
+Site-access-manager publishes zone codes and gate names, not these HC ids. The
+demo seed (`V1000__demo.sql`) and `docs/events.md` define the pairs below. The
+consumer maps each pair onto a catalog door before the same ingest path as
+`POST /events`. `HFC` is the demo site code, used when a read has no zone.
+Sensitivity is the contract's `low` / `medium` / `high` / `critical`. SAM does
+not need a code change for this.
+
+| SAM gate | SAM zone | Door | Sensitivity |
+| --- | --- | --- | --- |
+| Gate A | LOBBY | GA-LOBBY | low |
+| Gate A | PRODUCTION | GA-PRODUCTION | medium |
+| Gate A | CLEANROOM | GA-CLEANROOM | high |
+| Gate A | DATA_HALL | GA-DATA_HALL | critical |
+| Gate A | HFC | GA-HFC | low |
+| Gate B | LOBBY | GB-LOBBY | low |
+| Gate B | PRODUCTION | GB-PRODUCTION | medium |
+| Gate B | CLEANROOM | GB-CLEANROOM | high |
+| Gate B | DATA_HALL | GB-DATA_HALL | critical |
+| Gate B | HFC | GB-HFC | low |
 
 ## Run the demo
 
@@ -196,20 +217,25 @@ python scripts/e2e_after_hours_swipe.py
 `KAFKA_BOOTSTRAP_SERVERS` defaults to `localhost:9092`, `DETECTOR_URL` to
 `http://localhost:8000`, and `API_KEY` to `demo-api-key`.
 
-Site Access Manager is optional:
+Site Access Manager is optional. The `sam` profile builds it from
+`https://github.com/dani4655/site-access-manager` and points its outbox relay
+at this broker. `sam-checkin` logs in as the demo guard and checks in permit
+`PRM-2026-10004` at Gate A, zone id 2 (`PRODUCTION` in the demo seed). The
+consumer maps that read to `GA-PRODUCTION` and stores it. The script then
+prints the detector badge profile for that person id. The check-in time is
+SAM's clock. Staffed hours here are 06:00–20:00 America/Chicago, so this
+check-in is the ingestion proof. The `swipe` container is still the after-hours
+anomaly. Nothing in either repository is deployed. SAM's publisher is unchanged.
 
 ```bash
 docker compose -f docker-compose.e2e.yml --profile sam up --build
 ```
 
-The `sam` service is built from `https://github.com/dani4655/site-access-manager`.
-Its relay writes the outbox to this broker. A check-in there carries that
-service's zone code and gate name. The detector catalog is the Glassmere door
-list, so the consumer publishes those records to `site.gate-events.dlq`. The
-check-in timestamp is the server clock, and staffed hours are 06:00–20:00
-America/Chicago, so a daytime check-in would not trip the off-hours rule. The
-swipe script is the path that produces a flagged anomaly. Nothing in either
-repository is deployed.
+From the host, once SAM is healthy:
+
+```bash
+SAM_URL=http://localhost:8080 python scripts/e2e_sam_checkin.py
+```
 
 ## API
 
@@ -487,6 +513,7 @@ src/detector/services/   rules, features, forest, patrol scores, alert pipeline
 scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
 scripts/e2e_after_hours_swipe.py contract-compliant swipe against the e2e stack
+scripts/e2e_sam_checkin.py demo SAM check-in, then the detector badge profile
 alembic/                 Postgres migrations
 docker-compose.e2e.yml   Kafka, detector, consumer, optional site-access-manager
 tests/                   rules, patrol metrics, API, recall, migration, Kafka
@@ -498,6 +525,6 @@ tests/                   rules, patrol metrics, API, recall, migration, Kafka
 - Metrics are in-sample on a synthetic month, not a held-out or production evaluation.
 - False-positive notes do not update the model.
 - The model file lives on local disk for a single API process.
-- The door catalog is fixed. Unknown doors are rejected rather than guessed.
+- The door catalog is fixed. Unknown doors are rejected rather than guessed. The site-access-manager demo gates and zone codes in the table above are part of that catalog.
 - A patrol swipe proves the card was presented at a reader, not that the guard inspected the room. A zone with no reader cannot be scored.
 - Access rules do not run on `person_type=guard`. See the patrol section.

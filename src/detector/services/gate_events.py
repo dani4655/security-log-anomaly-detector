@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from detector.schemas import EventCreate
+from detector.site import sam_reader
 
 GATE_TOPIC = "site.gate-events"
 DLQ_TOPIC = "site.gate-events.dlq"
@@ -105,15 +106,15 @@ def parse_gate_event(
     if body["result"] != expected:
         raise MappingError("malformed message: result does not match eventType")
     event_id = _event_id(body, headers)
-    door_id = _reader_id(body["readerId"])
+    door_id, zone, sensitivity = _place(body)
     try:
         event = EventCreate.model_validate(
             {
                 "badge_id": body["personRef"],
                 "person_type": body["personType"],
                 "door_id": door_id,
-                "zone": body["siteZone"],
-                "zone_sensitivity": body["zoneSensitivity"],
+                "zone": zone,
+                "zone_sensitivity": sensitivity,
                 "occurred_at": body["occurredAt"],
                 "result": expected,
                 "planted_anomaly": False,
@@ -181,6 +182,30 @@ def _uuid(value: str, label: str) -> str:
     except ValueError as exc:
         raise MappingError(f"malformed message: {label} must be a UUID") from exc
     return str(parsed)
+
+
+def _place(body: dict[str, Any]) -> tuple[str, str, str]:
+    """Return the catalog door, zone, and sensitivity for this gate read.
+
+    A known SAM gate and zone code (demo seed and docs/events.md) becomes that
+    pair's catalog door. The payload sensitivity has to match the seed. Any
+    other reader is shortened to 32 characters and kept as a door id, which is
+    how a Glassmere reader such as HC-C1 still ingests.
+    """
+
+    reader_id = _reader_id(body["readerId"])
+    site_zone = body["siteZone"]
+    sensitivity = body["zoneSensitivity"]
+    if not isinstance(site_zone, str) or not isinstance(sensitivity, str):
+        raise MappingError("malformed message: siteZone and zoneSensitivity must be strings")
+    door = sam_reader(reader_id, site_zone.strip())
+    if door is None:
+        return reader_id, site_zone, sensitivity
+    if sensitivity != door.zone_sensitivity:
+        raise MappingError(
+            f"zoneSensitivity {sensitivity} does not match {door.zone} ({door.zone_sensitivity})"
+        )
+    return door.door_id, door.zone, door.zone_sensitivity
 
 
 def _reader_id(value: Any) -> str:
