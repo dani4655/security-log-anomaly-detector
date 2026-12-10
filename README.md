@@ -1,4 +1,7 @@
-# Badge log anomaly detector
+# Security Log Anomaly Detector
+
+[![CI](https://github.com/dani4655/security-log-anomaly-detector/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dani4655/security-log-anomaly-detector/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 
 Security operations teams that watch a building do not get a clean "attack" label.
 They get a door controller log: badge, door, time, granted or denied. Almost all of
@@ -138,6 +141,11 @@ python scripts/generate_logs.py --output data/synthetic_badge_events.csv --seed 
 | GET | `/badges/{id}/profile` | Hours, zones, denial rate, open alerts |
 | POST | `/model/train` | Fit the forest on stored events and rescore |
 | GET | `/model/metrics` | Precision, recall, F1 against planted labels |
+| GET | `/patrols/routes` | List patrol routes |
+| POST | `/patrols/routes` | Define a route: ordered readers and an interval |
+| GET | `/patrols/shifts` | List scored shifts; filter by guard, date, and score |
+| GET | `/patrols/shifts/{id}` | One shift: metrics, findings, timeline, and patrol alerts |
+| GET | `/patrols/guards/{badge_id}/summary` | Per-shift scores for one guard |
 
 Dates in filters are America/Chicago calendar dates. Stored timestamps are UTC.
 Door, zone, and sensitivity must match the catalog above.
