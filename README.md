@@ -284,13 +284,14 @@ curl -s -H "X-API-Key: demo-api-key" \
 
 ## Sample alert
 
-This is a real response from the seeded detector. `EMP-001` is an office badge.
+This is the `EMP-001` alert from the v1 fit in `python -m detector.evaluate`.
+`EMP-001` is an office badge.
 It has no grant for the Isolation Suite, and the swipe is at 02:14 local time.
 The alert score is the higher of the rule score and the forest score.
 
 ```json
 {
-  "id": 22,
+  "id": 36,
   "badge_id": "EMP-001",
   "zone": "Isolation Suite",
   "door_id": "HC-C1",
@@ -300,14 +301,14 @@ The alert score is the higher of the rule score and the forest score.
   "reasons": [
     "Granted entry to Isolation Suite (critical sensitivity) at 2026-01-21 02:14 America/Chicago, outside staffed hours (06:00-20:00 America/Chicago).",
     "First granted access to Isolation Suite (critical sensitivity) for badge EMP-001 at 2026-01-21 02:14 America/Chicago. 36 earlier swipes, none of them a grant for this zone.",
-    "IsolationForest agrees with score 0.66: local hour 02:00 is outside the usual 07:00-18:00 movement (training median hour 9); the badge has no earlier grant for this sensitive zone in the loaded history."
+    "IsolationForest agrees with score 0.81: local hour 02:00 is outside the usual 07:00-18:00 movement (training median hour 9); the badge has no earlier grant for this sensitive zone in the loaded history."
   ],
   "detectors": [
     "off_hours_sensitive",
     "first_time_sensitive_zone",
     "isolation_forest"
   ],
-  "event_ids": [1695],
+  "event_ids": [1796],
   "occurred_at": "2026-01-21T08:14:00Z",
   "status": "open",
   "note": null,
@@ -336,6 +337,9 @@ alerts still count in `GET /model/metrics`.
 The fit uses non-guard events before the last seven days. The last week is the
 holdout. Each train appends a `model_versions` row with the window, the
 parameters (including the excluded event ids), and the metrics.
+
+`python -m detector.evaluate` repeats that loop on the seed-42 log and prints
+v1 against v2. The numbers in the next section are that command's output.
 
 ```mermaid
 flowchart LR
@@ -379,57 +383,99 @@ curl -s -H "X-API-Key: demo-api-key" \
 
 ## Measured metrics
 
-Computed on the seed-42 occupant log after `POST /model/train`: 2,144 non-guard
-events, 46 occupant badges, 118 planted anomalous events, 52 access alerts.
-The forest is fit on 1,356 events, from `2026-01-05T13:35:04Z` up to but not
-including `holdout_start` `2026-01-17T00:08:43Z`. No alert was marked
-`false_positive` on this run (`excluded_event_count` 0), so the before and
-after false-positive rates are the same fit. Patrol alerts are not in this
-database and are not part of the score.
+From `python -m detector.evaluate` on seed 42. The log has 2,234 events, 48
+occupant badges, and 118 planted events. Patrol alerts are not in this run.
+The holdout starts at `2026-01-17T00:08:43Z`. The training window is the 1,475
+non-guard events from `2026-01-05T07:40:00Z` up to that cut. Planted events are
+split 59 / 59. Each window has 1,416 and 700 non-planted events.
 
-The training window has 0 planted events and 0 flagged events. Precision,
-recall, and F1 there are 0.0 because both denominators are empty. That is the
-endpoint's rule for an empty rate. It is not a detection result. Every planted
-event falls in the holdout week, so the holdout numbers are the full-log
-numbers. The holdout is not worse than an in-sample detection score: this log
-does not have one.
+Two unlabeled patterns are in the log on purpose. `MNT-001` is a maintenance
+crew: workshop at 01:40 and the cafe at 01:55, every weekday. `EMP-040` is an
+early shift: Office North at 05:15, then a normal daytime round. Neither badge
+has a planted event. Rules do not fire on them. v1's forest flags every
+maintenance pair, and it flags the 05:15 swipe on 14-16 January and on 19-23
+January.
 
-| | In-sample | Holdout |
+v1 is that fit, with no feedback. The analyst step then marks the 13 benign
+access alerts in the training window: 10 `maintenance` (`MNT-001`) and 3
+`known_shift_pattern` (`EMP-040`). Twenty-four training alerts that contain a
+planted event are left alone. None of those 13 alerts mixed a planted event
+with an unlabeled one. v2 excludes those 23 event ids from the forest (1,452
+events in the fit). It also writes one badge-scoped suppression per badge,
+from that badge's first swipe through `2026-01-31T00:08:43Z`, expiring 30 days
+after the later of that horizon and the clock. No planted event was on a
+suppressed alert.
+
+Operational numbers are access alerts with `suppressed` false. That is the
+queue an analyst sees. `GET /model/metrics` does not do this: a suppressed
+alert still counts there. The holdout false-positive rate stored on the model,
+before exclusion versus after exclusion, is 0.0214 either way. Leaving the
+training false positives out of the forest does not stop the same night and
+early-shift swipes from being flagged in the holdout.
+
+### Holdout, analyst-visible
+
+| | v1 | v2 |
 | --- | ---: | ---: |
-| Precision | 0.0 | 1.0 |
-| Recall | 0.0 | 0.9492 |
-| F1 | 0.0 | 0.9739 |
-| True positives | 0 | 112 |
-| False positives | 0 | 0 |
-| False negatives | 0 | 6 |
-| Planted events | 0 | 118 |
-| Flagged events | 0 | 112 |
-| False-positive rate | 0.0 | 0.0 |
+| Precision | 0.7857 | 1.0 |
+| Recall | 0.9322 | 0.9661 |
+| F1 | 0.8527 | 0.9828 |
+| False-positive rate | 0.0214 | 0.0 |
+| False positives | 15 | 0 |
+| True positives | 55 | 57 |
+| False negatives | 4 | 2 |
+| Alert count | 35 | 27 |
 
-Holdout false-positive rate is non-planted holdout events on an access alert,
-divided by non-planted holdout events. This run has 670 non-planted holdout
-events and 0 of them on an access alert.
+The false-positive rate is non-planted events on an analyst-visible access
+alert, divided by the 700 non-planted holdout events. v1 flags 15 of them.
+v2 shows none of them, because the two suppression rules cover the holdout
+copies. Recall rises because v2 flags the two Saturday grants on 17 January
+(`EMP-003`, `EMP-004`). That is the forest change. The drop from 15 false
+positives to 0 is the suppression, not the exclusion.
 
-| | |
-| --- | ---: |
-| Before feedback | 0.0 |
-| After feedback | 0.0 |
+### In-sample, analyst-visible
 
-Recall by planted type. All 118 planted events are in the holdout:
+| | v1 | v2 |
+| --- | ---: | ---: |
+| Precision | 0.7013 | 1.0 |
+| Recall | 0.9153 | 0.9153 |
+| F1 | 0.7941 | 0.9558 |
+| False-positive rate | 0.0162 | 0.0 |
+| False positives | 23 | 0 |
+| True positives | 54 | 54 |
+| False negatives | 5 | 5 |
+| Alert count | 37 | 24 |
 
-| Type | Planted | Detected | Recall |
+In-sample recall does not move. The same five planted events stay missed.
+
+### What got worse
+
+On the detector score, where suppressed alerts still count, v2 is not strictly
+better. Holdout false positives stay 15 of 700 (rate 0.0214). In-sample false
+positives rise from 23 to 25 (rate 0.0162 to 0.0177, precision 0.7013 to
+0.6835). The two new flags are `EMP-040` at 05:15 on 12 January and 13
+January, which v1 did not flag. Taking the early-shift rows out of the fit
+made those two look more anomalous. The suppression hides them from the
+queue, which is why the analyst-visible in-sample rate is 0.0. Holdout
+detector precision does rise, from 0.7857 to 0.7917, only because the two
+extra Saturday detections are true positives. Holdout detector alerts go from
+35 to 37.
+
+Recall by planted type on the full log:
+
+| Type | Planted | v1 detected | v2 detected |
 | --- | ---: | ---: | ---: |
-| off_hours | 12 | 12 | 1.0 |
-| impossible_travel | 20 | 20 | 1.0 |
-| denial_burst | 48 | 48 | 1.0 |
-| concurrent_use | 20 | 20 | 1.0 |
-| first_time_zone | 8 | 8 | 1.0 |
-| odd_hour | 6 | 4 | 0.6667 |
-| weekend_access | 4 | 0 | 0.0 |
+| off_hours | 12 | 12 | 12 |
+| impossible_travel | 20 | 20 | 20 |
+| denial_burst | 48 | 48 | 48 |
+| concurrent_use | 20 | 20 | 20 |
+| first_time_zone | 8 | 8 | 8 |
+| odd_hour | 6 | 1 | 1 |
+| weekend_access | 4 | 0 | 2 |
 
-An event counts as detected when its id is on an access alert. The six misses
-are described under design decisions. `GET /model/metrics` returns these
-figures and repeats the empty-denominator rule in `evaluation_note`.
+The v2 weekend detections are the holdout pair. The two Saturday grants on
+10 January stay missed, and five of the six 19:40 workshop swipes stay
+missed. Scores for those misses are under design decisions.
 
 ## Design decisions
 
@@ -446,12 +492,15 @@ That gate is deliberate. On this log the forest also flags ordinary single
 misreads, because a lone denial is rare. Those are not turned into alerts.
 
 **What the model did not catch.** No rule fires for a workshop grant at 19:40.
-The zone is medium and the clock is inside the staffed window. On this fit the
-forest flags four of those six swipes, `CON-005` through `CON-008`, as
-model-only alerts with score 0.6299. `EMP-021` scores 0.4682 and `EMP-022`
-scores 0.496, both on the inlier side, so those two are not alerts. Four
-Saturday morning grants at a badge's normal door are weekend candidates, and
-the forest does not flag them. A weekend rule was not added: "off hours" in
+The zone is medium and the clock is inside the staffed window. On the v1 fit
+the forest flags one of those six swipes: `CON-008` on 21 January, score
+0.584, decision -0.017. `CON-005`, `CON-006`, and `CON-007` on 9 January score
+0.2972 (decision 0.043). `EMP-021` scores 0.2428 and `EMP-022` scores 0.2561.
+Those five stay inliers. Four Saturday morning grants at a badge's normal door
+are weekend candidates. v1 scores them 0.1675 on 10 January (`EMP-001`,
+`EMP-002`) and 0.3442 on 17 January (`EMP-003`, `EMP-004`) and flags none.
+After the false-positive events are excluded, the 17 January pair is flagged
+and the 10 January pair is not. A weekend rule was not added: "off hours" in
 this service means the clock, not the day of the week.
 
 **False positives.** `PATCH /alerts/{id}` with `status: false_positive` requires
@@ -587,6 +636,7 @@ pip install -e ".[dev]"
 ruff check .
 ruff format --check .
 pytest
+python -m detector.evaluate
 ```
 
 GitHub Actions on pull requests runs ruff, pytest, and `docker build`. The
@@ -600,7 +650,7 @@ REQUIRE_KAFKA_INTEGRATION=true pytest tests/test_kafka_integration.py
 ## Layout
 
 ```
-src/detector/            FastAPI app, models, seed, synthetic log, Kafka consumer
+src/detector/            FastAPI app, models, seed, synthetic log, evaluation, Kafka consumer
 src/detector/services/   rules, features, forest, patrol scores, alert pipeline
 scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
@@ -614,8 +664,8 @@ tests/                   rules, patrol metrics, API, recall, feedback, migration
 ## Limitations
 
 - Each ingest, including a Kafka message, rebuilds open alerts from the stored log. The consumer is a separate process and connects only when `KAFKA_ENABLED` is true.
-- Metrics are a time split of the synthetic log. On seed 42 the training window has no planted events, so its precision and recall are empty rates. The holdout is the last week of that log, not a production evaluation.
-- Confirmed false positives are excluded from the next IsolationForest fit. The note and the reason are stored. Rules do not use that feedback. A suppression rule flags a matching alert and keeps the row.
+- Metrics are a time split of the synthetic log. Seed 42 plants anomalies on both sides of the cut. The holdout is the last week of that log, not a production evaluation. `python -m detector.evaluate` is the v1-versus-v2 comparison above.
+- Confirmed false positives are excluded from the next IsolationForest fit. On this log that exclusion does not lower the holdout false-positive rate, and it flags two more early-shift swipes in the training window. The analyst-visible drop comes from the badge suppressions. Rules do not use the feedback. A suppression rule flags a matching alert and keeps the row. `GET /model/metrics` still counts that row.
 - The model file lives on local disk for a single API process.
 - The door catalog is fixed. Unknown doors are rejected rather than guessed. The site-access-manager demo gates and zone codes in the table above are part of that catalog.
 - A patrol swipe proves the card was presented at a reader, not that the guard inspected the room. A zone with no reader cannot be scored.
