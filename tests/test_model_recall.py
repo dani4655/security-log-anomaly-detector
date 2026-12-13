@@ -34,6 +34,12 @@ def test_recall_on_planted_anomalies(client, auth_headers):
     for name in RULE_TYPES:
         assert body["by_type"][name]["recall"] == 1.0, body["by_type"]
     assert "in-sample" in body["evaluation_note"]
+    assert "holdout" in body["evaluation_note"]
+    assert body["feedback_policy"] == "exclude"
+    assert body["excluded_event_count"] == 0
+    split_planted = body["in_sample"]["planted_events"] + body["holdout"]["planted_events"]
+    assert split_planted == body["planted_events"]
+    assert body["false_positive_rate_before_feedback"] == body["false_positive_rate_after_feedback"]
     assert body["kafka_consumed"] == 0
     assert body["kafka_deduped"] == 0
     assert body["kafka_dlq"] == 0
@@ -43,4 +49,6 @@ def test_recall_on_planted_anomalies(client, auth_headers):
     assert metrics.status_code == 200
     assert metrics.json()["recall"] == body["recall"]
     assert metrics.json()["f1"] == body["f1"]
+    assert metrics.json()["holdout"] == body["holdout"]
+    assert metrics.json()["in_sample"] == body["in_sample"]
     assert metrics.json()["kafka_consumed"] == 0

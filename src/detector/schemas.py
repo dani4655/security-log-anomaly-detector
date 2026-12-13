@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -14,6 +15,12 @@ Sensitivity = Literal["low", "medium", "high", "critical"]
 Result = Literal["granted", "denied"]
 Severity = Literal["low", "medium", "high", "critical"]
 AlertStatus = Literal["open", "acknowledged", "false_positive"]
+FalsePositiveReason = Literal[
+    "known_shift_pattern",
+    "maintenance",
+    "tailgating_drill",
+    "other",
+]
 
 
 class EventCreate(BaseModel):
@@ -70,6 +77,8 @@ class AlertRead(BaseModel):
     occurred_at: datetime
     status: AlertStatus
     note: str | None
+    feedback_reason: FalsePositiveReason | None = None
+    suppressed: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -84,13 +93,16 @@ class AlertPage(BaseModel):
 class AlertUpdate(BaseModel):
     status: AlertStatus | None = None
     note: str | None = Field(default=None, max_length=2000)
+    feedback_reason: FalsePositiveReason | None = None
 
     @model_validator(mode="after")
     def require_a_change(self) -> AlertUpdate:
-        if self.status is None and self.note is None:
-            raise ValueError("Provide a status, a note, or both")
+        if self.status is None and self.note is None and self.feedback_reason is None:
+            raise ValueError("Provide a status, a note, a feedback reason, or a combination")
         if self.status == "false_positive" and not (self.note and self.note.strip()):
             raise ValueError("A note is required when marking an alert as a false positive")
+        if self.feedback_reason is not None and self.status not in (None, "false_positive"):
+            raise ValueError("feedback_reason is only allowed when status is false_positive")
         return self
 
 
@@ -123,6 +135,22 @@ class TypeScore(BaseModel):
     recall: float
 
 
+class WindowMetrics(BaseModel):
+    """Event-level scores for one side of the time split."""
+
+    precision: float
+    recall: float
+    f1: float
+    true_positives: int
+    false_positives: int
+    false_negatives: int
+    planted_events: int
+    flagged_events: int
+    false_positive_rate: float = Field(
+        description="Non-planted events on an access alert, divided by non-planted events."
+    )
+
+
 class MetricsResponse(BaseModel):
     precision: float
     recall: float
@@ -141,6 +169,23 @@ class MetricsResponse(BaseModel):
     contamination: float | None = None
     features: list[str] | None = None
     evaluation_note: str
+    in_sample: WindowMetrics
+    holdout: WindowMetrics
+    false_positive_rate_before_feedback: float = Field(
+        description=(
+            "Holdout false-positive rate from the last train, with confirmed "
+            "false-positive events still included in the fit."
+        )
+    )
+    false_positive_rate_after_feedback: float = Field(
+        description=(
+            "Holdout false-positive rate from the last train, after those "
+            "events were excluded from the fit."
+        )
+    )
+    holdout_start: datetime
+    feedback_policy: Literal["exclude"] = "exclude"
+    excluded_event_count: int = 0
     kafka_consumed: int = Field(
         default=0,
         description="Gate messages newly stored from Kafka.",
@@ -248,6 +293,69 @@ class PatrolShiftTrend(BaseModel):
     ends_at: datetime
     score: float | None
     coverage_pct: float | None
+
+
+class SuppressionCreate(BaseModel):
+    badge_id: str | None = Field(default=None, max_length=64)
+    door_id: str | None = Field(default=None, max_length=32)
+    zone: str | None = Field(default=None, max_length=64)
+    starts_at: datetime = Field(description="Inclusive start of the alert time window.")
+    ends_at: datetime = Field(description="Inclusive end of the alert time window.")
+    expires_at: datetime = Field(description="The rule stops matching at this instant.")
+    created_by: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    note: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("badge_id", "door_id", "zone", "note")
+    @classmethod
+    def blank_to_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip()
+        return text or None
+
+    @field_validator("starts_at", "ends_at", "expires_at")
+    @classmethod
+    def normalize_time(cls, value: datetime) -> datetime:
+        return as_utc(value)
+
+    @model_validator(mode="after")
+    def one_scope_and_a_window(self) -> SuppressionCreate:
+        if self.badge_id is not None and re.fullmatch(r"[A-Za-z0-9_-]+", self.badge_id) is None:
+            raise ValueError("badge_id must be letters, digits, '_' or '-'")
+        scopes = [self.badge_id, self.door_id, self.zone]
+        if sum(value is not None for value in scopes) != 1:
+            raise ValueError("Set exactly one of badge_id, door_id, or zone")
+        if self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at")
+        return self
+
+
+class SuppressionRead(BaseModel):
+    id: int
+    badge_id: str | None
+    door_id: str | None
+    zone: str | None
+    starts_at: datetime
+    ends_at: datetime
+    expires_at: datetime
+    created_by: str
+    note: str | None
+    active: bool
+    created_at: datetime
+
+
+class ModelVersionRead(BaseModel):
+    id: int
+    trained_at: datetime
+    window_start: datetime
+    window_end: datetime
+    holdout_start: datetime
+    holdout_end: datetime
+    parameters: dict[str, Any]
+    metrics: dict[str, Any]
+    training_events: int
+    excluded_event_count: int
+    created_at: datetime
 
 
 class GuardPatrolSummary(BaseModel):

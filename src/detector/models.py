@@ -8,7 +8,19 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from detector.db import Base
@@ -54,6 +66,10 @@ class Alert(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     status: Mapped[str] = mapped_column(String(32), default="open", index=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    feedback_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    suppressed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), index=True
+    )
     patrol_shift_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -114,3 +130,53 @@ class KafkaConsumerMetric(Base):
     dlq: Mapped[int] = mapped_column(Integer, default=0)
     lag: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class Suppression(Base):
+    """A time-bounded rule that flags matching alerts without deleting them.
+
+    Exactly one of badge, door, or zone is set. The row stays in `alerts`
+    with `suppressed` true while this rule is unexpired and the alert time
+    falls inside the window, so the review queue can hide it and the audit
+    trail still has the detection.
+    """
+
+    __tablename__ = "suppressions"
+    __table_args__ = (
+        CheckConstraint(
+            "(badge_id IS NOT NULL AND door_id IS NULL AND zone IS NULL) OR "
+            "(badge_id IS NULL AND door_id IS NOT NULL AND zone IS NULL) OR "
+            "(badge_id IS NULL AND door_id IS NULL AND zone IS NOT NULL)",
+            name="ck_suppressions_one_scope",
+        ),
+        Index("ix_suppressions_expires_at", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    badge_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    door_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    zone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ModelVersion(Base):
+    """One IsolationForest fit: the window it saw, the parameters, and the metrics."""
+
+    __tablename__ = "model_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trained_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    holdout_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    holdout_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    parameters: Mapped[dict] = mapped_column(JSON)
+    metrics: Mapped[dict] = mapped_column(JSON)
+    training_events: Mapped[int] = mapped_column(Integer)
+    excluded_event_count: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

@@ -17,9 +17,11 @@ from detector.models import (
     Alert,
     Event,
     KafkaConsumerMetric,
+    ModelVersion,
     PatrolRoute,
     PatrolShift,
     ProcessedEvent,
+    Suppression,
 )
 
 config = context.config
@@ -30,9 +32,11 @@ target_metadata = Base.metadata
 assert Alert.__tablename__ == "alerts"
 assert Event.__tablename__ == "events"
 assert KafkaConsumerMetric.__tablename__ == "kafka_consumer_metrics"
+assert ModelVersion.__tablename__ == "model_versions"
 assert PatrolRoute.__tablename__ == "patrol_routes"
 assert PatrolShift.__tablename__ == "patrol_shifts"
 assert ProcessedEvent.__tablename__ == "processed_events"
+assert Suppression.__tablename__ == "suppressions"
 
 
 def run_migrations_offline() -> None:

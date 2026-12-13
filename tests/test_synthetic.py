@@ -3,6 +3,8 @@
 import runpy
 import sys
 
+import pandas as pd
+
 from detector.services.rules import detect_rules
 from detector.synthetic import EXPECTED_COUNTS, frame_to_swipes, generate_events
 
@@ -24,6 +26,27 @@ def test_seed_is_stable_and_counts_match():
     counts = planted["anomaly_type"].value_counts().to_dict()
     assert counts == EXPECTED_COUNTS
     assert len(first) > 1000
+
+
+def test_planted_and_benign_patterns_span_the_holdout():
+    frame = generate_events(42)
+    times = pd.to_datetime(frame["occurred_at"], utc=True)
+    cutoff = times.max() - pd.Timedelta(days=7)
+    planted_times = pd.to_datetime(frame.loc[frame["planted_anomaly"], "occurred_at"], utc=True)
+    assert (planted_times < cutoff).any()
+    assert (planted_times >= cutoff).any()
+    for badge_id in ("MNT-001", "EMP-040"):
+        rows = frame[frame["badge_id"] == badge_id]
+        assert not rows.empty
+        assert not rows["planted_anomaly"].any()
+        badge_times = pd.to_datetime(rows["occurred_at"], utc=True)
+        assert (badge_times < cutoff).any()
+        assert (badge_times >= cutoff).any()
+    early = frame[frame["badge_id"] == "EMP-040"]
+    local = pd.to_datetime(early["occurred_at"], utc=True).dt.tz_convert("America/Chicago")
+    assert (local.dt.hour == 5).any()
+    crew = frame[frame["badge_id"] == "MNT-001"]
+    assert set(crew["door_id"]) == {"HC-W1", "HC-A2"}
 
 
 def test_rules_catch_gross_anomalies_and_ignore_the_rest():
