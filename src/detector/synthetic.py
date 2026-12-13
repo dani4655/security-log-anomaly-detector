@@ -109,6 +109,7 @@ def generate_events(seed: int = SEED) -> pd.DataFrame:
             )
 
     _plant(rows, plans)
+    _benign(rows, plans)
     frame = pd.DataFrame(rows, columns=COLUMNS)
     frame["occurred_at"] = pd.to_datetime(frame["occurred_at"], utc=True)
     frame["planted_anomaly"] = frame["planted_anomaly"].astype(bool)
@@ -250,21 +251,28 @@ def _add_midday(rows: list[dict], rng: random.Random, plan: BadgePlan, day: date
 
 
 def _plant(rows: list[dict], plans: list[BadgePlan]) -> None:
+    """Plant labeled anomalies in both halves of the log.
+
+    The holdout is the last seven days. Dates before 16 January sit in the
+    training window. Dates from 17 January sit in the holdout. The same seed
+    still builds the same rows; only the calendar of the planted events is fixed.
+    """
+
     by_id = {plan.badge_id: plan for plan in plans}
 
     facilities_nights = [
-        ("EMP-029", 2026, 1, 20, 2, 10, "HC-H1"),
-        ("EMP-029", 2026, 1, 22, 3, 5, "HC-H1"),
-        ("EMP-030", 2026, 1, 20, 2, 22, "HC-H1"),
-        ("EMP-030", 2026, 1, 22, 3, 18, "HC-H1"),
+        ("EMP-029", 2026, 1, 6, 2, 10, "HC-H1"),
+        ("EMP-030", 2026, 1, 7, 2, 22, "HC-H1"),
+        ("EMP-031", 2026, 1, 8, 2, 40, "HC-H2"),
+        ("EMP-032", 2026, 1, 9, 3, 12, "HC-H2"),
+        ("EMP-002", 2026, 1, 13, 2, 36, "HC-C1"),
+        ("EMP-003", 2026, 1, 14, 3, 2, "HC-C1"),
         ("EMP-031", 2026, 1, 20, 2, 40, "HC-H2"),
-        ("EMP-031", 2026, 1, 22, 1, 55, "HC-H1"),
         ("EMP-032", 2026, 1, 20, 3, 12, "HC-H2"),
-        ("EMP-032", 2026, 1, 22, 2, 48, "HC-H1"),
         ("EMP-001", 2026, 1, 21, 2, 14, "HC-C1"),
-        ("EMP-002", 2026, 1, 21, 2, 36, "HC-C1"),
-        ("EMP-003", 2026, 1, 21, 3, 2, "HC-C1"),
         ("EMP-004", 2026, 1, 21, 1, 47, "HC-C1"),
+        ("EMP-029", 2026, 1, 22, 3, 5, "HC-H1"),
+        ("EMP-030", 2026, 1, 22, 3, 18, "HC-H1"),
     ]
     for badge_id, year, month, day, hour, minute, door_id in facilities_nights:
         _add(
@@ -277,9 +285,97 @@ def _plant(rows: list[dict], plans: list[BadgePlan]) -> None:
             anomaly_type="off_hours",
         )
 
-    travel_badges = [f"EMP-{number:03d}" for number in range(5, 13)] + ["CON-001", "CON-002"]
-    for index, badge_id in enumerate(travel_badges):
-        start = make_local(2026, 1, 21, 10, 10, index)
+    travel_early = [f"EMP-{number:03d}" for number in range(5, 10)]
+    travel_late = [f"EMP-{number:03d}" for number in range(10, 13)] + ["CON-001", "CON-002"]
+    _plant_travel(rows, by_id, travel_early, 2026, 1, 7)
+    _plant_travel(rows, by_id, travel_late, 2026, 1, 21)
+
+    share_early = [f"EMP-{number:03d}" for number in range(13, 18)]
+    share_late = [f"EMP-{number:03d}" for number in range(18, 23)]
+    _plant_concurrent(rows, by_id, share_early, 2026, 1, 8)
+    _plant_concurrent(rows, by_id, share_late, 2026, 1, 22)
+
+    burst_early = [f"EMP-{number:03d}" for number in range(23, 27)]
+    burst_late = ["EMP-027", "EMP-028", "CON-003", "CON-004"]
+    _plant_burst(rows, by_id, burst_early, 2026, 1, 8)
+    _plant_burst(rows, by_id, burst_late, 2026, 1, 20)
+
+    for index, number in enumerate(range(13, 17)):
+        _add(
+            rows,
+            by_id[f"EMP-{number:03d}"],
+            make_local(2026, 1, 12, 11, 10, index),
+            "HC-C1",
+            "granted",
+            planted=True,
+            anomaly_type="first_time_zone",
+        )
+    for index, number in enumerate(range(17, 21)):
+        _add(
+            rows,
+            by_id[f"EMP-{number:03d}"],
+            make_local(2026, 1, 20, 11, 10, index),
+            "HC-C1",
+            "granted",
+            planted=True,
+            anomaly_type="first_time_zone",
+        )
+
+    for index, badge_id in enumerate(["CON-005", "CON-006", "CON-007"]):
+        _add(
+            rows,
+            by_id[badge_id],
+            make_local(2026, 1, 9, 19, 40, index),
+            "HC-W1",
+            "granted",
+            planted=True,
+            anomaly_type="odd_hour",
+        )
+    for index, badge_id in enumerate(["CON-008", "EMP-021", "EMP-022"]):
+        _add(
+            rows,
+            by_id[badge_id],
+            make_local(2026, 1, 21, 19, 40, index),
+            "HC-W1",
+            "granted",
+            planted=True,
+            anomaly_type="odd_hour",
+        )
+
+    for index, number in enumerate((1, 2)):
+        plan = by_id[f"EMP-{number:03d}"]
+        _add(
+            rows,
+            plan,
+            make_local(2026, 1, 10, 10, 30, index),
+            plan.home_door,
+            "granted",
+            planted=True,
+            anomaly_type="weekend_access",
+        )
+    for index, number in enumerate((3, 4)):
+        plan = by_id[f"EMP-{number:03d}"]
+        _add(
+            rows,
+            plan,
+            make_local(2026, 1, 17, 10, 30, index),
+            plan.home_door,
+            "granted",
+            planted=True,
+            anomaly_type="weekend_access",
+        )
+
+
+def _plant_travel(
+    rows: list[dict],
+    by_id: dict[str, BadgePlan],
+    badges: list[str],
+    year: int,
+    month: int,
+    day: int,
+) -> None:
+    for index, badge_id in enumerate(badges):
+        start = make_local(year, month, day, 10, 10, index)
         _add(
             rows,
             by_id[badge_id],
@@ -299,9 +395,17 @@ def _plant(rows: list[dict], plans: list[BadgePlan]) -> None:
             anomaly_type="impossible_travel",
         )
 
-    share_badges = [f"EMP-{number:03d}" for number in range(13, 21)] + ["EMP-021", "EMP-022"]
-    for index, badge_id in enumerate(share_badges):
-        start = make_local(2026, 1, 22, 15, 10, index)
+
+def _plant_concurrent(
+    rows: list[dict],
+    by_id: dict[str, BadgePlan],
+    badges: list[str],
+    year: int,
+    month: int,
+    day: int,
+) -> None:
+    for index, badge_id in enumerate(badges):
+        start = make_local(year, month, day, 15, 10, index)
         _add(
             rows,
             by_id[badge_id],
@@ -321,9 +425,17 @@ def _plant(rows: list[dict], plans: list[BadgePlan]) -> None:
             anomaly_type="concurrent_use",
         )
 
-    burst_badges = [f"EMP-{number:03d}" for number in range(23, 29)] + ["CON-003", "CON-004"]
-    for index, badge_id in enumerate(burst_badges):
-        start = make_local(2026, 1, 20, 23, 5, 0) + timedelta(minutes=index)
+
+def _plant_burst(
+    rows: list[dict],
+    by_id: dict[str, BadgePlan],
+    badges: list[str],
+    year: int,
+    month: int,
+    day: int,
+) -> None:
+    for index, badge_id in enumerate(badges):
+        start = make_local(year, month, day, 23, 5, 0) + timedelta(minutes=index)
         for step in range(6):
             _add(
                 rows,
@@ -335,42 +447,37 @@ def _plant(rows: list[dict], plans: list[BadgePlan]) -> None:
                 anomaly_type="denial_burst",
             )
 
-    for index, number in enumerate(range(13, 21)):
-        badge_id = f"EMP-{number:03d}"
-        _add(
-            rows,
-            by_id[badge_id],
-            make_local(2026, 1, 20, 11, 10, index),
-            "HC-C1",
-            "granted",
-            planted=True,
-            anomaly_type="first_time_zone",
-        )
 
-    odd_badges = ["CON-005", "CON-006", "CON-007", "CON-008", "EMP-021", "EMP-022"]
-    for index, badge_id in enumerate(odd_badges):
-        _add(
-            rows,
-            by_id[badge_id],
-            make_local(2026, 1, 21, 19, 40, index),
-            "HC-W1",
-            "granted",
-            planted=True,
-            anomaly_type="odd_hour",
-        )
+def _benign(rows: list[dict], plans: list[BadgePlan]) -> None:
+    """Recurring unusual swipes that are not attacks.
 
-    for index, number in enumerate(range(1, 5)):
-        badge_id = f"EMP-{number:03d}"
-        plan = by_id[badge_id]
-        _add(
-            rows,
-            plan,
-            make_local(2026, 1, 17, 10, 30, index),
-            plan.home_door,
-            "granted",
-            planted=True,
-            anomaly_type="weekend_access",
-        )
+    `MNT-001` is a night maintenance crew: workshop at 01:40, then the cafe at
+    01:55. Both doors sit below the off-hours rule, and the walk is ordinary.
+    `EMP-040` keeps an early shift at 05:15 on an ordinary office door, then a
+    normal daytime round. Neither pattern is planted. Labels stay off these rows.
+    """
+
+    del plans
+    opening = date(2026, 1, 5)
+    days = [opening + timedelta(days=offset) for offset in range(19)]
+    early = BadgePlan("EMP-040", "employee", "office", "HC-N1", "HC-A2", "HC-A1")
+    for day in days:
+        if day.weekday() >= 5:
+            continue
+        _add(rows, early, make_local(day.year, day.month, day.day, 5, 15), "HC-N1", "granted")
+        _add(rows, early, make_local(day.year, day.month, day.day, 8, 10), "HC-N1", "granted")
+        _add(rows, early, make_local(day.year, day.month, day.day, 12, 30), "HC-A2", "granted")
+        _add(rows, early, make_local(day.year, day.month, day.day, 17, 10), "HC-N1", "granted")
+
+    # Two doors in the same hour. Both are below the off-hours rule (workshop
+    # is medium, cafe is low) and the walk between them is ordinary. The
+    # forest still treats the pair as unusual.
+    crew = BadgePlan("MNT-001", "contractor", "contractor", "HC-W1", "HC-A2")
+    for day in days:
+        if day.weekday() >= 5:
+            continue
+        _add(rows, crew, make_local(day.year, day.month, day.day, 1, 40), "HC-W1", "granted")
+        _add(rows, crew, make_local(day.year, day.month, day.day, 1, 55), "HC-A2", "granted")
 
 
 def _add(

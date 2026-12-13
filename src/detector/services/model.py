@@ -18,7 +18,7 @@ from sklearn.ensemble import IsolationForest
 
 from detector.config import get_settings
 from detector.services.features import FEATURE_COLUMNS, build_features
-from detector.site import DENIAL_BURST_MIN, MAX_PLAUSIBLE_SPEED_MPS, STAFFED_START_HOUR
+from detector.site import DENIAL_BURST_MIN, MAX_PLAUSIBLE_SPEED_MPS, STAFFED_START_HOUR, as_utc
 
 CONTAMINATION = 0.08
 N_ESTIMATORS = 200
@@ -28,10 +28,43 @@ RANDOM_STATE = 42
 SCORE_TEMPERATURE = 0.05
 
 
-def fit_bundle(events: pd.DataFrame) -> dict:
-    features = build_features(events).sort_index()
-    if len(features) < 2:
-        raise ValueError("Need at least two events to fit IsolationForest")
+def fit_bundle(
+    events: pd.DataFrame,
+    *,
+    exclude_event_ids: set[int] | None = None,
+    train_before: datetime | None = None,
+) -> dict:
+    """Fit on the training window, leaving confirmed false positives out.
+
+    `train_before` is exclusive. Event ids in `exclude_event_ids` are omitted
+    from the matrix only when they fall in that window. They are not
+    down-weighted. Feature rows are still built from the full frame, so a
+    later swipe can use an excluded swipe as history. The forest never sees
+    planted labels.
+    """
+
+    if events.empty:
+        raise ValueError("Need at least two training-window events to fit IsolationForest")
+    features = build_features(events)
+    features.index = features.index.map(int)
+    excluded = {int(event_id) for event_id in (exclude_event_ids or set())}
+    times = pd.to_datetime(events["occurred_at"], utc=True)
+    time_by_id = pd.Series(times.to_numpy(), index=events["event_id"].astype(int))
+    cutoff = _as_utc_timestamp(train_before) if train_before is not None else None
+    fit_ids: list[int] = []
+    removed: list[int] = []
+    for raw_id in features.index:
+        event_id = int(raw_id)
+        occurred = _as_utc_timestamp(time_by_id.loc[event_id])
+        if cutoff is not None and occurred >= cutoff:
+            continue
+        if event_id in excluded:
+            removed.append(event_id)
+            continue
+        fit_ids.append(event_id)
+    if len(fit_ids) < 2:
+        raise ValueError("Need at least two training-window events to fit IsolationForest")
+    fit_features = features.loc[fit_ids]
     model = IsolationForest(
         n_estimators=N_ESTIMATORS,
         contamination=CONTAMINATION,
@@ -39,16 +72,26 @@ def fit_bundle(events: pd.DataFrame) -> dict:
         n_jobs=1,
         bootstrap=False,
     )
-    model.fit(features[FEATURE_COLUMNS].to_numpy(dtype=float))
+    model.fit(fit_features[FEATURE_COLUMNS].to_numpy(dtype=float))
+    fit_times = time_by_id.loc[fit_ids].map(_as_utc_timestamp)
+    window_end = cutoff if cutoff is not None else fit_times.max()
+    holdout_start = window_end
     return {
         "model": model,
-        "reference": _reference(features),
+        "reference": _reference(fit_features),
         "feature_names": list(FEATURE_COLUMNS),
         "contamination": CONTAMINATION,
         "n_estimators": N_ESTIMATORS,
         "random_state": RANDOM_STATE,
         "trained_at": datetime.now(UTC).isoformat(),
-        "n_events": int(len(features)),
+        "n_events": int(len(fit_ids)),
+        "feedback_policy": "exclude",
+        "excluded_event_ids": sorted(removed),
+        "excluded_event_count": len(removed),
+        "window_start": _iso(fit_times.min()),
+        "window_end": _iso(window_end),
+        "holdout_start": _iso(holdout_start),
+        "holdout_end": _iso(time_by_id.map(_as_utc_timestamp).max()),
     }
 
 
@@ -152,6 +195,19 @@ def load_bundle() -> dict | None:
 
 def model_path() -> Path:
     return Path(get_settings().model_path)
+
+
+def _as_utc_timestamp(value: object) -> pd.Timestamp:
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is None:
+        return stamp.tz_localize("UTC")
+    return stamp.tz_convert("UTC")
+
+
+def _iso(value: datetime | pd.Timestamp) -> str:
+    if isinstance(value, pd.Timestamp):
+        return _as_utc_timestamp(value).to_pydatetime().isoformat()
+    return as_utc(value).isoformat()
 
 
 def _reference(features: pd.DataFrame) -> dict[str, float]:

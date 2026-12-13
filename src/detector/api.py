@@ -11,9 +11,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from detector.auth import require_api_key
-from detector.config import get_settings
 from detector.db import get_session, session_scope
-from detector.models import Alert, Event, PatrolRoute, PatrolShift
+from detector.models import Alert, ModelVersion, PatrolRoute, PatrolShift, Suppression
 from detector.schemas import (
     AlertPage,
     AlertRead,
@@ -25,6 +24,7 @@ from detector.schemas import (
     HealthResponse,
     IngestResponse,
     MetricsResponse,
+    ModelVersionRead,
     PatrolShiftDetail,
     PatrolShiftPage,
     PatrolShiftRead,
@@ -32,14 +32,17 @@ from detector.schemas import (
     RouteCreate,
     RouteRead,
     RouteStop,
+    SuppressionCreate,
+    SuppressionRead,
     TimelineSwipe,
 )
+from detector.services.feedback import apply_suppressions
 from detector.services.ingest import IngestError, parse_csv, store_and_score
 from detector.services.metrics import evaluate
-from detector.services.model import fit_bundle, model_path, save_bundle
+from detector.services.model import model_path
 from detector.services.patrol import shift_alerts, shift_timeline
-from detector.services.pipeline import events_frame, model_events, sync_alerts
 from detector.services.profiles import build_profile
+from detector.services.training import TrainingError, run_training
 from detector.site import DOORS, SITE_TIMEZONE, as_utc
 
 MAX_CSV_BYTES = 5_000_000
@@ -128,12 +131,22 @@ def list_alerts(
         default=None, alias="status", pattern="^(open|acknowledged|false_positive)$"
     ),
     badge_id: str | None = None,
+    include_suppressed: bool = Query(
+        default=False,
+        description="When false, alerts flagged suppressed are left out of the page.",
+    ),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> AlertPage:
-    """List alerts. Filter by severity, zone, site-local date, status, or badge."""
+    """List alerts. Filter by severity, zone, site-local date, status, or badge.
+
+    Suppressed alerts stay in the database. They are omitted unless
+    `include_suppressed` is true.
+    """
 
     filters = []
+    if not include_suppressed:
+        filters.append(Alert.suppressed.is_(False))
     if severity:
         filters.append(Alert.severity == severity)
     if zone:
@@ -178,15 +191,29 @@ def update_alert(
     """Acknowledge an alert, or mark it as a false positive with a note.
 
     A false-positive row is kept. Later detection runs will not reopen it.
+    `feedback_reason` is `known_shift_pattern`, `maintenance`,
+    `tailgating_drill`, or `other`. It is stored only on a false positive.
+    The next `POST /model/train` excludes that alert's events from the fit.
     """
 
     row = session.get(Alert, alert_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Alert not found")
+    if "feedback_reason" in body.model_fields_set:
+        resulting = body.status if body.status is not None else row.status
+        if resulting != "false_positive":
+            raise HTTPException(
+                status_code=422,
+                detail="feedback_reason is only stored on a false positive",
+            )
     if body.status is not None:
         row.status = body.status
+        if body.status != "false_positive":
+            row.feedback_reason = None
     if body.note is not None:
         row.note = body.note.strip()
+    if "feedback_reason" in body.model_fields_set and row.status == "false_positive":
+        row.feedback_reason = body.feedback_reason
     row.updated_at = datetime.now(UTC)
     session.flush()
     return _alert_read(row)
@@ -204,29 +231,17 @@ def badge_profile(badge_id: str, session: Session = Depends(get_session)) -> Bad
 
 @private_router.post("/model/train", response_model=MetricsResponse, tags=["model"])
 def train_model(session: Session = Depends(get_session)) -> MetricsResponse:
-    """Fit IsolationForest on stored events, rescore alerts, and return metrics."""
+    """Fit IsolationForest on the pre-holdout window, rescore, and return metrics.
 
-    settings = get_settings()
-    events = model_events(
-        list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
-    )
-    if len(events) < settings.min_train_events:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Need at least {settings.min_train_events} non-guard events to train; "
-                f"found {len(events)}."
-            ),
-        )
+    The last seven days of non-guard events are held out. Event ids on
+    confirmed false positives are excluded from the fit, not down-weighted.
+    A row is appended to `model_versions`.
+    """
+
     try:
-        bundle = fit_bundle(events_frame(events))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_bundle(bundle)
-    sync_alerts(session)
-    metrics = evaluate(session)
-    if metrics is None:
-        raise HTTPException(status_code=500, detail="Model was saved but metrics could not be read")
+        metrics = run_training(session)
+    except TrainingError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
     return MetricsResponse.model_validate(metrics)
 
 
@@ -243,6 +258,70 @@ def model_metrics(session: Session = Depends(get_session)) -> MetricsResponse:
     if metrics is None:
         raise HTTPException(status_code=404, detail="No trained model. POST /model/train first.")
     return MetricsResponse.model_validate(metrics)
+
+
+@private_router.get("/model/versions", response_model=list[ModelVersionRead], tags=["model"])
+def model_versions(session: Session = Depends(get_session)) -> list[ModelVersionRead]:
+    """Training history, newest first. Each row is one `POST /model/train`."""
+
+    rows = session.scalars(select(ModelVersion).order_by(ModelVersion.id.desc())).all()
+    return [_version_read(row) for row in rows]
+
+
+@private_router.post(
+    "/suppressions",
+    response_model=SuppressionRead,
+    status_code=status.HTTP_201_CREATED,
+    tags=["suppressions"],
+)
+def create_suppression(
+    body: SuppressionCreate, session: Session = Depends(get_session)
+) -> SuppressionRead:
+    """Flag matching alerts as suppressed. The alert rows are kept.
+
+    Set exactly one of `badge_id`, `door_id`, or `zone`, plus the time window
+    the rule covers and when the rule itself expires.
+    """
+
+    _check_suppression_scope(body)
+    row = Suppression(
+        badge_id=body.badge_id,
+        door_id=body.door_id,
+        zone=body.zone,
+        starts_at=body.starts_at,
+        ends_at=body.ends_at,
+        expires_at=body.expires_at,
+        created_by=body.created_by,
+        note=body.note,
+    )
+    session.add(row)
+    session.flush()
+    apply_suppressions(session)
+    return _suppression_read(row)
+
+
+@private_router.get("/suppressions", response_model=list[SuppressionRead], tags=["suppressions"])
+def list_suppressions(session: Session = Depends(get_session)) -> list[SuppressionRead]:
+    """List suppression rules, newest first, including expired ones."""
+
+    rows = session.scalars(select(Suppression).order_by(Suppression.id.desc())).all()
+    return [_suppression_read(row) for row in rows]
+
+
+@private_router.delete(
+    "/suppressions/{suppression_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["suppressions"],
+)
+def delete_suppression(suppression_id: int, session: Session = Depends(get_session)) -> None:
+    """Delete one suppression rule and clear flags that no remaining rule covers."""
+
+    row = session.get(Suppression, suppression_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Suppression not found")
+    session.delete(row)
+    session.flush()
+    apply_suppressions(session)
 
 
 @private_router.get("/patrols/routes", response_model=list[RouteRead], tags=["patrols"])
@@ -436,9 +515,59 @@ def _alert_read(row: Alert) -> AlertRead:
         occurred_at=as_utc(row.occurred_at),
         status=row.status,  # type: ignore[arg-type]
         note=row.note,
+        feedback_reason=row.feedback_reason,  # type: ignore[arg-type]
+        suppressed=bool(row.suppressed),
         created_at=as_utc(row.created_at),
         updated_at=as_utc(row.updated_at),
     )
+
+
+def _suppression_read(row: Suppression) -> SuppressionRead:
+    return SuppressionRead(
+        id=row.id,
+        badge_id=row.badge_id,
+        door_id=row.door_id,
+        zone=row.zone,
+        starts_at=as_utc(row.starts_at),
+        ends_at=as_utc(row.ends_at),
+        expires_at=as_utc(row.expires_at),
+        created_by=row.created_by,
+        note=row.note,
+        active=as_utc(row.expires_at) > datetime.now(UTC),
+        created_at=as_utc(row.created_at),
+    )
+
+
+def _version_read(row: ModelVersion) -> ModelVersionRead:
+    return ModelVersionRead(
+        id=row.id,
+        trained_at=as_utc(row.trained_at),
+        window_start=as_utc(row.window_start),
+        window_end=as_utc(row.window_end),
+        holdout_start=as_utc(row.holdout_start),
+        holdout_end=as_utc(row.holdout_end),
+        parameters=dict(row.parameters or {}),
+        metrics=dict(row.metrics or {}),
+        training_events=row.training_events,
+        excluded_event_count=row.excluded_event_count,
+        created_at=as_utc(row.created_at),
+    )
+
+
+def _check_suppression_scope(body: SuppressionCreate) -> None:
+    if body.door_id is not None and body.door_id not in DOORS:
+        known = ", ".join(sorted(DOORS))
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown door_id {body.door_id}. Known doors: {known}",
+        )
+    if body.zone is not None:
+        known_zones = sorted({door.zone for door in DOORS.values()})
+        if body.zone not in known_zones:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown zone {body.zone}. Known zones: {', '.join(known_zones)}",
+            )
 
 
 def _route_read(row: PatrolRoute) -> RouteRead:

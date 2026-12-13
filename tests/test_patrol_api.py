@@ -2,8 +2,12 @@
 
 import io
 
+from sqlalchemy import select
+
 from detector.db import session_scope
+from detector.models import Alert, Event
 from detector.patrol_synthetic import install_patrol_demo
+from detector.services.metrics import access_flagged_ids
 from detector.synthetic import EXPECTED_COUNTS, generate_events
 
 
@@ -171,10 +175,21 @@ def test_patrol_alerts_do_not_spoil_access_metrics(client, auth_headers):
     assert trained.status_code == 200, trained.text
     body = trained.json()
     assert body["recall"] >= 0.8
-    assert body["precision"] == 1.0
     assert body["planted_events"] == sum(EXPECTED_COUNTS.values())
     assert "Patrol-quality alerts" in body["evaluation_note"]
     patrol = client.get("/alerts", params={"badge_id": "GRD-006"}, headers=auth_headers)
     assert patrol.status_code == 200
     assert patrol.json()["total"] == 1
     assert patrol.json()["items"][0]["detectors"] == ["no_patrol_in_shift"]
+    with session_scope() as session:
+        alerts = list(session.scalars(select(Alert)))
+        events = {event.id: event for event in session.scalars(select(Event))}
+    patrol_alerts = [alert for alert in alerts if alert.detectors == ["no_patrol_in_shift"]]
+    assert patrol_alerts
+    patrol_ids = {int(event_id) for alert in patrol_alerts for event_id in alert.event_ids or []}
+    assert patrol_ids.isdisjoint(access_flagged_ids(alerts))
+    false_positives = access_flagged_ids(alerts) - {
+        event_id for event_id, event in events.items() if event.planted_anomaly
+    }
+    assert false_positives
+    assert all(events[event_id].person_type != "guard" for event_id in false_positives)

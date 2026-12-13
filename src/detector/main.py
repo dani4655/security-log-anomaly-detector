@@ -22,7 +22,9 @@ log, applies rules an analyst can explain, and scores each occupant swipe
 with an IsolationForest trained on per-badge features. Guard shifts are
 scored separately: coverage, gaps, route order, and sensitive rooms, using
 the doors the guard opened. Every alert has a severity, a score, and a
-plain-language reason.
+plain-language reason. Analysts can mark a false positive with a reason,
+suppress a badge, door, or zone for a time window, and retrain. The forest
+is fit on the earlier part of the log. The last week is a holdout.
 
 The demo campus, badges, and labels are synthetic. Nothing here is deployed.
 Planted labels are used only to compute precision and recall. They are not
@@ -52,7 +54,14 @@ def create_app() -> FastAPI:
             {"name": "events", "description": "Ingest badge swipes as JSON or CSV."},
             {"name": "alerts", "description": "Review alerts and record analyst decisions."},
             {"name": "badges", "description": "Per-badge activity profile."},
-            {"name": "model", "description": "Train IsolationForest and read evaluation metrics."},
+            {
+                "name": "model",
+                "description": "Train IsolationForest, read metrics, and list model versions.",
+            },
+            {
+                "name": "suppressions",
+                "description": "Time-bounded rules that flag alerts without deleting them.",
+            },
             {
                 "name": "patrols",
                 "description": "Routes and per-shift patrol quality from badge readers.",
