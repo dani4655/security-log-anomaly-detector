@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from detector.domain import PATROL_DETECTORS, RuleHit, Swipe
 from detector.models import Alert, Event
+from detector.services.feedback import apply_suppressions
 from detector.services.model import (
     corroboration_sentence,
     explain_row,
@@ -271,6 +272,8 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
                 patrol_shift_id=hit.patrol_shift_id,
                 status="open",
                 note=None,
+                feedback_reason=None,
+                suppressed=False,
                 created_at=now,
                 updated_at=now,
             )
@@ -282,4 +285,5 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
         if token not in seen and row.status == "open":
             session.delete(row)
     session.flush()
+    apply_suppressions(session, now=now)
     return created

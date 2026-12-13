@@ -16,9 +16,10 @@ from detector.config import get_settings
 from detector.models import Alert, Event, PatrolShift
 from detector.patrol_synthetic import install_patrol_demo
 from detector.services.ingest import insert_frame
-from detector.services.model import fit_bundle, load_bundle, save_bundle
+from detector.services.model import load_bundle
 from detector.services.patrol import sync_patrols
-from detector.services.pipeline import events_frame, model_events, sync_alerts
+from detector.services.pipeline import model_events, sync_alerts
+from detector.services.training import run_training
 from detector.synthetic import generate_events, summarize
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ def ensure_demo_data(session: Session) -> None:
         list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
     )
     if load_bundle() is None and len(occupants) >= settings.min_train_events:
-        save_bundle(fit_bundle(events_frame(occupants)))
+        run_training(session)
         trained_now = True
         logger.info("trained isolation forest on %s events", len(occupants))
 

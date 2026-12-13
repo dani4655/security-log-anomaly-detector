@@ -22,8 +22,17 @@ def test_alembic_upgrade_on_sqlite(tmp_path, monkeypatch):
         "patrol_shifts",
         "processed_events",
         "kafka_consumer_metrics",
+        "suppressions",
+        "model_versions",
         "alembic_version",
     } <= names
-    processed = inspect(create_engine(url)).get_pk_constraint("processed_events")
+    inspector = inspect(create_engine(url))
+    processed = inspector.get_pk_constraint("processed_events")
     assert processed["constrained_columns"] == ["event_id"]
+    alert_columns = {column["name"] for column in inspector.get_columns("alerts")}
+    assert {"feedback_reason", "suppressed"} <= alert_columns
+    version_columns = {column["name"] for column in inspector.get_columns("model_versions")}
+    assert {"window_start", "window_end", "parameters", "metrics", "excluded_event_count"} <= (
+        version_columns
+    )
     get_settings.cache_clear()

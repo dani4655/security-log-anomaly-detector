@@ -40,7 +40,11 @@ def build_profile(session: Session, badge_id: str) -> dict | None:
         session.scalar(
             select(func.count())
             .select_from(Alert)
-            .where(Alert.badge_id == badge_id, Alert.status == "open")
+            .where(
+                Alert.badge_id == badge_id,
+                Alert.status == "open",
+                Alert.suppressed.is_(False),
+            )
         )
         or 0
     )
