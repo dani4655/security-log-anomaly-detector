@@ -1,0 +1,49 @@
+# Local rules for the synthetic detector. Nothing in this file is deployed.
+# DetectorDrift uses the same 0.25 PSI cutoff as GET /model/drift.
+groups:
+  - name: detector
+    rules:
+      - alert: DetectorDrift
+        expr: max by (feature) (detector_feature_psi) > 0.25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Feature {{ $labels.feature }} PSI is above 0.25
+          description: The recent window has stayed away from the active model's training window for 15 minutes.
+
+      - alert: AlertStorm
+        expr: sum(increase(detector_alerts_raised_total[5m])) > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 20 alert series increments landed in 5 minutes
+          description: An alert with several detectors increments one series per detector type. The condition has to stay true for 5 minutes.
+
+      - alert: ConsumerLagHigh
+        expr: detector_kafka_consumer_lag > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Kafka consumer lag is above 1000 messages
+          description: The gauge is the last lag sample the consumer wrote. It stays 0 until that sample exists. The default compose file does not start Kafka.
+
+      - alert: DLQGrowing
+        expr: delta(detector_kafka_dlq[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: The Kafka dead-letter total increased
+          description: detector_kafka_dlq is the consumer's cumulative count of messages published to site.gate-events.dlq.
+
+      - alert: HighScoringLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(detector_scoring_duration_seconds_bucket[5m]))) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Access scoring p95 is above 2 seconds
+          description: The histogram is one sync_alerts pass, including rules, IsolationForest, and the alert write.

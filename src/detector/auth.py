@@ -1,4 +1,4 @@
-"""API key check for every route except health and the OpenAPI docs."""
+"""API key check for every route except health, Prometheus /metrics, and the OpenAPI docs."""
 
 from __future__ import annotations
 

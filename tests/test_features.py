@@ -1,8 +1,14 @@
 """Unit tests for the per-swipe feature builder."""
 
+from datetime import timedelta
+
 import pandas as pd
 
-from detector.services.features import FEATURE_COLUMNS, build_features
+from detector.services.features import (
+    FEATURE_COLUMNS,
+    build_features,
+    prior_zone_grants_within,
+)
 from detector.site import distance_m, make_local
 
 
@@ -126,3 +132,43 @@ def test_empty_frame_has_the_expected_columns():
     )
     assert list(features.columns) == [*FEATURE_COLUMNS, "trailing_denials"]
     assert features.empty
+
+
+def test_prior_zone_grants_within_drops_grants_older_than_the_window():
+    now = make_local(2026, 1, 20, 9, 0)
+
+    def row(event_id: int, when, zone: str, result: str, badge_id: str = "EMP-001") -> dict:
+        return {
+            "event_id": event_id,
+            "badge_id": badge_id,
+            "door_id": "HC-A1",
+            "zone": zone,
+            "zone_sensitivity": "low",
+            "occurred_at": when,
+            "result": result,
+        }
+
+    counts = prior_zone_grants_within(
+        _frame(
+            [
+                row(1, now - timedelta(days=8), "Atrium", "granted"),
+                row(2, now - timedelta(days=7), "Atrium", "granted"),
+                row(3, now - timedelta(days=1), "Cafe", "granted"),
+                row(4, now, "Atrium", "granted"),
+                row(5, now + timedelta(minutes=1), "Atrium", "denied"),
+                row(6, now + timedelta(minutes=2), "Atrium", "granted"),
+                row(7, now, "Atrium", "granted", badge_id="EMP-002"),
+            ]
+        ),
+        pd.Timedelta(days=7),
+    )
+    assert counts.loc[1] == 0
+    assert counts.loc[2] == 1
+    assert counts.loc[3] == 0
+    # The grant 8 days earlier is outside. The grant exactly 7 days earlier counts.
+    assert counts.loc[4] == 1
+    # One minute later the 7-day-old grant falls out. The denial does not add.
+    assert counts.loc[5] == 1
+    assert counts.loc[6] == 1
+    assert counts.loc[7] == 0
+    assert prior_zone_grants_within(_frame([]), pd.Timedelta(days=7)).empty

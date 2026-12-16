@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from datetime import UTC, datetime
 
 import pandas as pd
@@ -29,6 +30,7 @@ from detector.services.model import (
 from detector.services.model import (
     score_events as score_event_frame,
 )
+from detector.services.prometheus_metrics import ALERTS_RAISED, SCORING_DURATION
 from detector.services.rules import detect_rules
 from detector.site import SENSITIVITY_RANK, as_utc
 
@@ -42,6 +44,14 @@ MODEL_AGREE_MIN_SCORE = 0.6
 
 
 def sync_alerts(session: Session) -> int:
+    started = time.perf_counter()
+    try:
+        return _sync_alerts(session)
+    finally:
+        SCORING_DURATION.observe(time.perf_counter() - started)
+
+
+def _sync_alerts(session: Session) -> int:
     events = model_events(
         list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
     )
@@ -231,6 +241,7 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
     existing = {row.fingerprint: row for row in session.scalars(select(Alert))}
     seen: set[str] = set()
     created = 0
+    raised: list[tuple[str, str]] = []
     now = datetime.now(UTC)
     for hit in hits:
         if hit.occurred_at is None:
@@ -279,6 +290,8 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
             )
         )
         created += 1
+        for name in hit.rules or ["unknown"]:
+            raised.append((name, hit.severity))
     for token, row in existing.items():
         if alert_family(row.detectors) != family:
             continue
@@ -286,4 +299,6 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
             session.delete(row)
     session.flush()
     apply_suppressions(session, now=now)
+    for name, severity in raised:
+        ALERTS_RAISED.labels(type=name, severity=severity).inc()
     return created
