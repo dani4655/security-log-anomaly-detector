@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from detector.schemas import (
     AlertRead,
     AlertUpdate,
     BadgeProfile,
+    DriftResponse,
     EventBatch,
     EventCreate,
     GuardPatrolSummary,
@@ -36,16 +38,24 @@ from detector.schemas import (
     SuppressionRead,
     TimelineSwipe,
 )
+from detector.services.drift import compute_drift
 from detector.services.feedback import apply_suppressions
 from detector.services.ingest import IngestError, parse_csv, store_and_score
 from detector.services.metrics import evaluate
 from detector.services.model import model_path
 from detector.services.patrol import shift_alerts, shift_timeline
 from detector.services.profiles import build_profile
+from detector.services.prometheus_metrics import (
+    EXPOSITION_MEDIA_TYPE,
+    refresh_runtime_gauges,
+    render_metrics,
+)
 from detector.services.training import TrainingError, run_training
 from detector.site import DOORS, SITE_TIMEZONE, as_utc
 
 MAX_CSV_BYTES = 5_000_000
+
+logger = logging.getLogger(__name__)
 
 public_router = APIRouter()
 private_router = APIRouter(dependencies=[Depends(require_api_key)])
@@ -71,6 +81,24 @@ def health() -> HealthResponse | JSONResponse:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content=body.model_dump()
         )
     return body
+
+
+@public_router.get("/metrics", tags=["health"])
+def prometheus_metrics() -> Response:
+    """Prometheus text for this process. No API key.
+
+    Request count and latency are in-process. Kafka totals, the active model
+    id, and feature PSI are refreshed from the database when it is reachable.
+    A database error still returns the in-process series. This is a local
+    scrape target for the synthetic demo.
+    """
+
+    try:
+        with session_scope() as session:
+            refresh_runtime_gauges(session)
+    except Exception:
+        logger.exception("prometheus runtime gauge refresh failed")
+    return Response(content=render_metrics(), media_type=EXPOSITION_MEDIA_TYPE)
 
 
 @private_router.post(
@@ -258,6 +286,21 @@ def model_metrics(session: Session = Depends(get_session)) -> MetricsResponse:
     if metrics is None:
         raise HTTPException(status_code=404, detail="No trained model. POST /model/train first.")
     return MetricsResponse.model_validate(metrics)
+
+
+@private_router.get("/model/drift", response_model=DriftResponse, tags=["model"])
+def model_drift(session: Session = Depends(get_session)) -> DriftResponse:
+    """PSI of recent swipes against the active model's training window.
+
+    Status is ok below 0.1, warn from 0.1 up to 0.25, and drift at 0.25 or
+    above. One `drift_checks` row is stored per feature. The route is 404
+    when no model has been trained. Prometheus scrapes do not write those rows.
+    """
+
+    payload = compute_drift(session, persist=True)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="No trained model. POST /model/train first.")
+    return DriftResponse.model_validate(payload)
 
 
 @private_router.get("/model/versions", response_model=list[ModelVersionRead], tags=["model"])

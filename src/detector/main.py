@@ -12,6 +12,7 @@ from detector.api import private_router, public_router
 from detector.config import get_settings
 from detector.db import session_scope
 from detector.seed import ensure_demo_data
+from detector.services.prometheus_metrics import install_http_metrics
 
 DESCRIPTION = """
 Detects anomalous physical-access badge events for a fictional campus, and
@@ -28,7 +29,8 @@ is fit on the earlier part of the log. The last week is a holdout.
 
 The demo campus, badges, and labels are synthetic. Nothing here is deployed.
 Planted labels are used only to compute precision and recall. They are not
-model features.
+model features. GET /metrics exposes Prometheus text for this process.
+GET /model/drift compares recent swipes to the training window.
 """
 
 
@@ -50,13 +52,19 @@ def create_app() -> FastAPI:
         description=DESCRIPTION,
         lifespan=lifespan,
         openapi_tags=[
-            {"name": "health", "description": "Process status. No API key."},
+            {
+                "name": "health",
+                "description": "Process status and the Prometheus text endpoint. No API key.",
+            },
             {"name": "events", "description": "Ingest badge swipes as JSON or CSV."},
             {"name": "alerts", "description": "Review alerts and record analyst decisions."},
             {"name": "badges", "description": "Per-badge activity profile."},
             {
                 "name": "model",
-                "description": "Train IsolationForest, read metrics, and list model versions.",
+                "description": (
+                    "Train IsolationForest, read precision and recall, "
+                    "compare PSI drift, and list model versions."
+                ),
             },
             {
                 "name": "suppressions",
@@ -70,6 +78,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(public_router)
     app.include_router(private_router)
+    install_http_metrics(app)
     return app
 
 

@@ -14,6 +14,7 @@ from detector.models import Event
 from detector.schemas import EventCreate, IngestResponse
 from detector.services.patrol import sync_patrols
 from detector.services.pipeline import sync_alerts
+from detector.services.prometheus_metrics import EVENTS_INGESTED
 from detector.site import DOORS, as_utc, get_door
 
 REQUIRED_COLUMNS = (
@@ -103,6 +104,7 @@ def insert_events(session: Session, events: list[EventCreate], source: str) -> l
     ]
     session.add_all(rows)
     session.flush()
+    EVENTS_INGESTED.labels(source=source).inc(len(rows))
     return rows
 
 

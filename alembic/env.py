@@ -15,6 +15,7 @@ from detector.config import get_settings
 from detector.db import Base
 from detector.models import (
     Alert,
+    DriftCheck,
     Event,
     KafkaConsumerMetric,
     ModelVersion,
@@ -37,6 +38,7 @@ assert PatrolRoute.__tablename__ == "patrol_routes"
 assert PatrolShift.__tablename__ == "patrol_shifts"
 assert ProcessedEvent.__tablename__ == "processed_events"
 assert Suppression.__tablename__ == "suppressions"
+assert DriftCheck.__tablename__ == "drift_checks"
 
 
 def run_migrations_offline() -> None:

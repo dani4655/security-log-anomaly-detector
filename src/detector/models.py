@@ -180,3 +180,29 @@ class ModelVersion(Base):
     training_events: Mapped[int] = mapped_column(Integer)
     excluded_event_count: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class DriftCheck(Base):
+    """One feature's PSI from one `GET /model/drift` call.
+
+    Prometheus scrapes refresh gauges and do not insert these rows. The table
+    is a local history of explicit checks on the synthetic log.
+    """
+
+    __tablename__ = "drift_checks"
+    __table_args__ = (Index("ix_drift_checks_checked_at", "checked_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    model_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("model_versions.id"), nullable=True
+    )
+    feature: Mapped[str] = mapped_column(String(64))
+    psi: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reference_samples: Mapped[int] = mapped_column(Integer)
+    recent_samples: Mapped[int] = mapped_column(Integer)
+    reference_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reference_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recent_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recent_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
