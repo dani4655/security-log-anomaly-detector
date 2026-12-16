@@ -29,6 +29,7 @@ from detector.services.model import (
 from detector.services.model import (
     score_events as score_event_frame,
 )
+from detector.services.prom import ALERTS_RAISED, SCORING_LATENCY
 from detector.services.rules import detect_rules
 from detector.site import SENSITIVITY_RANK, as_utc
 
@@ -49,7 +50,8 @@ def sync_alerts(session: Session) -> int:
     hits = detect_rules(swipes)
     bundle = load_bundle()
     if bundle is not None and events:
-        scored = score_event_frame(bundle, events_frame(events))
+        with SCORING_LATENCY.time():
+            scored = score_event_frame(bundle, events_frame(events))
         hits = _apply_model(hits, swipes, scored, bundle["reference"])
     _decorate(hits, swipes)
     created = _upsert(session, hits, family="access")
@@ -278,6 +280,8 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
                 updated_at=now,
             )
         )
+        for name in hit.rules or ["unknown"]:
+            ALERTS_RAISED.labels(alert_type=name, severity=hit.severity).inc()
         created += 1
     for token, row in existing.items():
         if alert_family(row.detectors) != family:

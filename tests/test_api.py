@@ -41,6 +41,7 @@ def test_openapi_lists_every_operation(client):
     assert sorted(operations) == sorted(
         [
             "GET /health",
+            "GET /metrics",
             "POST /events",
             "POST /events/upload",
             "GET /alerts",
@@ -49,6 +50,7 @@ def test_openapi_lists_every_operation(client):
             "GET /badges/{badge_id}/profile",
             "POST /model/train",
             "GET /model/metrics",
+            "GET /model/drift",
             "GET /model/versions",
             "POST /suppressions",
             "GET /suppressions",

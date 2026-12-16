@@ -12,6 +12,7 @@ from detector.api import private_router, public_router
 from detector.config import get_settings
 from detector.db import session_scope
 from detector.seed import ensure_demo_data
+from detector.services.prom import observe_requests
 
 DESCRIPTION = """
 Detects anomalous physical-access badge events for a fictional campus, and
@@ -50,13 +51,19 @@ def create_app() -> FastAPI:
         description=DESCRIPTION,
         lifespan=lifespan,
         openapi_tags=[
-            {"name": "health", "description": "Process status. No API key."},
+            {
+                "name": "health",
+                "description": "Process status and Prometheus metrics. No API key.",
+            },
             {"name": "events", "description": "Ingest badge swipes as JSON or CSV."},
             {"name": "alerts", "description": "Review alerts and record analyst decisions."},
             {"name": "badges", "description": "Per-badge activity profile."},
             {
                 "name": "model",
-                "description": "Train IsolationForest, read metrics, and list model versions.",
+                "description": (
+                    "Train IsolationForest, read evaluation metrics, list versions, "
+                    "and compare recent traffic with the training window."
+                ),
             },
             {
                 "name": "suppressions",
@@ -70,6 +77,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(public_router)
     app.include_router(private_router)
+    app.middleware("http")(observe_requests)
     return app
 
 
