@@ -24,6 +24,7 @@ def test_alembic_upgrade_on_sqlite(tmp_path, monkeypatch):
         "kafka_consumer_metrics",
         "suppressions",
         "model_versions",
+        "drift_checks",
         "alembic_version",
     } <= names
     inspector = inspect(create_engine(url))
@@ -35,4 +36,14 @@ def test_alembic_upgrade_on_sqlite(tmp_path, monkeypatch):
     assert {"window_start", "window_end", "parameters", "metrics", "excluded_event_count"} <= (
         version_columns
     )
+    drift_columns = {column["name"] for column in inspector.get_columns("drift_checks")}
+    assert {
+        "feature",
+        "psi",
+        "status",
+        "reference_samples",
+        "recent_samples",
+        "model_version_id",
+        "checked_at",
+    } <= drift_columns
     get_settings.cache_clear()

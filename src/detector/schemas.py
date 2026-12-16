@@ -365,3 +365,46 @@ class GuardPatrolSummary(BaseModel):
     lowest_score: float
     highest_score: float
     shifts: list[PatrolShiftTrend]
+
+
+DriftStatus = Literal["ok", "warn", "drift"]
+DriftFeatureName = Literal[
+    "hour_of_day",
+    "door_frequency",
+    "zone_frequency",
+    "events_per_badge_per_hour",
+    "anomaly_score",
+]
+
+
+class DriftThresholds(BaseModel):
+    warn: float = Field(description="PSI at or above this value is warn.")
+    drift: float = Field(description="PSI at or above this value is drift.")
+
+
+class DriftWindowRead(BaseModel):
+    start: datetime | None
+    end: datetime | None
+    samples: int
+
+
+class DriftFeatureRead(BaseModel):
+    feature: DriftFeatureName
+    psi: float | None
+    status: DriftStatus
+    reference_samples: int
+    recent_samples: int
+    limited_sample: bool = Field(
+        description="True when either side has fewer than 30 samples, or PSI could not be computed."
+    )
+
+
+class DriftResponse(BaseModel):
+    status: DriftStatus
+    thresholds: DriftThresholds
+    model_version_id: int | None
+    trained_at: datetime | None
+    reference: DriftWindowRead
+    recent: DriftWindowRead
+    features: list[DriftFeatureRead]
+    note: str
