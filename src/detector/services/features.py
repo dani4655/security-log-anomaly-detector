@@ -7,6 +7,8 @@ it is not a model input.
 
 from __future__ import annotations
 
+from collections import deque
+
 import pandas as pd
 
 from detector.site import DENIAL_BURST_MIN, SENSITIVITY_RANK, SITE_TIMEZONE, distance_m
@@ -123,3 +125,35 @@ def _prior_grants(zones: list[str], results: list[str]) -> list[float]:
         if result == "granted":
             seen[zone] = seen.get(zone, 0) + 1
     return priors
+
+
+def prior_zone_grants_within(events: pd.DataFrame, window: pd.Timedelta) -> pd.Series:
+    """Count earlier grants to this zone inside `window`, indexed by event_id.
+
+    `prior_granted_visits_to_zone` is a lifetime total, so it rises as a badge
+    ages even when the visit rate does not. This count stays on one scale
+    across two periods of the same behavior. The current swipe is excluded.
+    A grant exactly `window` ago still counts. Other zones and denials do not.
+    """
+
+    if events.empty:
+        return pd.Series(dtype=float)
+    counts: dict[int, float] = {}
+    work = events.copy()
+    work["occurred_at"] = pd.to_datetime(work["occurred_at"], utc=True)
+    for _, group in work.groupby("badge_id", sort=False):
+        ordered = group.sort_values(["occurred_at", "event_id"])
+        live: deque[tuple[pd.Timestamp, str, str]] = deque()
+        open_grants: dict[str, int] = {}
+        for row in ordered.itertuples(index=False):
+            moment = row.occurred_at
+            cutoff = moment - window
+            while live and live[0][0] < cutoff:
+                _, old_zone, old_result = live.popleft()
+                if old_result == "granted":
+                    open_grants[old_zone] = open_grants.get(old_zone, 0) - 1
+            counts[int(row.event_id)] = float(open_grants.get(row.zone, 0))
+            live.append((moment, row.zone, row.result))
+            if row.result == "granted":
+                open_grants[row.zone] = open_grants.get(row.zone, 0) + 1
+    return pd.Series(counts, dtype=float)

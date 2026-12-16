@@ -2,7 +2,9 @@
 
 The reference window is the non-guard log the forest was fit on. The recent
 window is every non-guard swipe at or after that window's end. Guards stay
-out, matching the fit. This compares synthetic windows. Nothing here is deployed.
+out, matching the fit. Anomaly-score PSI uses a holdout-length zone-grant
+count so a badge's age is not scored as drift. This compares synthetic
+windows. Nothing here is deployed.
 """
 
 from __future__ import annotations
@@ -11,11 +13,21 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 
 import numpy as np
+import pandas as pd
+from sklearn.ensemble import IsolationForest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from detector.models import DriftCheck, Event, ModelVersion
-from detector.services.model import load_bundle, score_events
+from detector.services.features import FEATURE_COLUMNS, build_features, prior_zone_grants_within
+from detector.services.metrics import HOLDOUT_DAYS
+from detector.services.model import (
+    CONTAMINATION,
+    N_ESTIMATORS,
+    RANDOM_STATE,
+    load_bundle,
+    unit_score,
+)
 from detector.services.pipeline import events_frame, model_events
 from detector.services.prometheus_metrics import (
     DRIFT_RECENT_SAMPLES,
@@ -62,8 +74,14 @@ DRIFT_NOTE = (
     "events_per_badge_per_hour bins swipe counts in each badge-hour as "
     "1, 2, 3, 4-5, 6-10, and 11+, and its sample size is the number of "
     "badge-hour buckets. anomaly_score uses bins [0.0,0.2), [0.2,0.4), "
-    "[0.4,0.6), [0.6,0.8), and [0.8,1.0] from the active model, with features "
-    "built on the full occupant log so trailing history is intact. Fewer than "
+    "[0.4,0.6), [0.6,0.8), and [0.8,1.0]. The production alert score counts "
+    "lifetime grants to a zone. That total grows as a badge ages, so a later "
+    "week scores higher even when the hour, door, and zone mix is unchanged. "
+    f"The PSI score replaces that column with grants to the same zone in the "
+    f"previous {HOLDOUT_DAYS} days, fits IsolationForest with the active model's "
+    "hyperparameters on the training window, and scores both windows with that "
+    "one model. The other feature columns are unchanged. Alert text still uses "
+    "the production score. Fewer than "
     "30 samples on a side sets limited_sample; the status is still the PSI band. "
     "An empty side has null PSI and status ok. Guards are omitted. "
     "GET /model/drift stores one drift_checks row per feature. Prometheus "
@@ -273,10 +291,40 @@ def _persist(session: Session, payload: dict) -> None:
 
 
 def _scores(bundle: dict, events: list[Event]) -> dict[int, float]:
+    """Score both windows with one forest on a fixed-window zone-grant count.
+
+    The production model is left unchanged. Training rows are in-sample for
+    this drift forest and recent rows are not. On a stationary prior that gap
+    stays inside the ok band.
+    """
+
     if not events:
         return {}
-    scored = score_events(bundle, events_frame(events))
-    return {int(event_id): float(value) for event_id, value in scored["score"].items()}
+    frame = events_frame(events)
+    features = build_features(frame)
+    features.index = features.index.map(int)
+    grants = prior_zone_grants_within(frame, pd.Timedelta(days=HOLDOUT_DAYS))
+    features["prior_granted_visits_to_zone"] = grants.reindex(features.index).to_numpy(dtype=float)
+    reference_ids = [event.id for event in _between(events, *_window_bounds(bundle))]
+    if len(reference_ids) < 2:
+        return {}
+    forest = IsolationForest(
+        n_estimators=int(bundle.get("n_estimators", N_ESTIMATORS)),
+        contamination=float(bundle.get("contamination", CONTAMINATION)),
+        random_state=int(bundle.get("random_state", RANDOM_STATE)),
+        n_jobs=1,
+        bootstrap=False,
+    )
+    forest.fit(features.loc[reference_ids, FEATURE_COLUMNS].to_numpy(dtype=float))
+    decisions = forest.decision_function(features[FEATURE_COLUMNS].to_numpy(dtype=float))
+    return {
+        int(event_id): unit_score(float(decision))
+        for event_id, decision in zip(features.index, decisions, strict=True)
+    }
+
+
+def _window_bounds(bundle: dict) -> tuple[datetime | None, datetime | None]:
+    return _parse_time(bundle.get("window_start")), _parse_time(bundle.get("window_end"))
 
 
 def _between(events: list[Event], start: datetime | None, end: datetime | None) -> list[Event]:

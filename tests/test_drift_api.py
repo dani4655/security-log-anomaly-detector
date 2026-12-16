@@ -1,10 +1,13 @@
 """A repeated daytime door stays ok. A new night gate flips the status to drift."""
 
+import io
+
 from sqlalchemy import func, select
 
 from detector.db import get_session_factory
 from detector.models import DriftCheck
 from detector.services.drift import DRIFT_FEATURES
+from detector.synthetic import generate_events
 
 
 def _swipe(badge_id: str, occurred_at: str, door_id: str, zone: str, sensitivity: str) -> dict:
@@ -100,3 +103,27 @@ def test_new_gate_and_night_shift_flips_drift(client, auth_headers):
     assert 'detector_feature_psi{feature="hour_of_day"}' in scraped
     assert client.get("/model/metrics", headers=auth_headers).status_code == 200
     assert _check_count() == len(DRIFT_FEATURES) * 2
+
+
+def test_unshifted_seed_baseline_is_not_drift(client, auth_headers):
+    frame = generate_events(42)
+    buffer = io.StringIO()
+    frame.to_csv(buffer, index=False)
+    uploaded = client.post(
+        "/events/upload",
+        files={"file": ("logs.csv", buffer.getvalue(), "text/csv")},
+        headers=auth_headers,
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    trained = client.post("/model/train", headers=auth_headers)
+    assert trained.status_code == 200, trained.text
+
+    drift = client.get("/model/drift", headers=auth_headers)
+    assert drift.status_code == 200, drift.text
+    body = drift.json()
+    assert body["status"] == "ok", body
+    assert tuple(row["feature"] for row in body["features"]) == DRIFT_FEATURES
+    for row in body["features"]:
+        assert row["psi"] is not None, row
+        assert row["status"] == "ok", row
+        assert row["psi"] < 0.1

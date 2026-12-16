@@ -8,7 +8,9 @@ and are not marked planted_anomaly. The model is the one fit before they exist.
 
 The repeated-week sections are eight badges at Office North (HC-N1) at 09:00
 America/Chicago for 5-18 January 2026, then eight other badges at GA-LOBBY at
-02:10-02:16 on 19-25 January. Nothing in this run is deployed.
+02:10-02:16 on 19-25 January. Anomaly-score PSI uses grants to the zone in the
+previous 7 days, not the lifetime count the alert text uses. Nothing in this
+run is deployed.
 
     python scripts/measure_drift.py
 """

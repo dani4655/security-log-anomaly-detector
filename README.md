@@ -527,7 +527,7 @@ status is still the PSI band. An empty side has null PSI and status ok.
 | `door_frequency` | Door ids seen in either window |
 | `zone_frequency` | Zones seen in either window |
 | `events_per_badge_per_hour` | Swipe counts in each badge-hour, binned `1`, `2`, `3`, `4-5`, `6-10`, `11+`. The sample size is the number of buckets |
-| `anomaly_score` | Active-model scores in `[0.0,0.2)`, `[0.2,0.4)`, `[0.4,0.6)`, `[0.6,0.8)`, `[0.8,1.0]`. Features are built on the full occupant log |
+| `anomaly_score` | One IsolationForest, with the active model's hyperparameters, fit on the training window after `prior_granted_visits_to_zone` is replaced by grants to that zone in the previous 7 days. Bins are `[0.0,0.2)`, `[0.2,0.4)`, `[0.4,0.6)`, `[0.6,0.8)`, `[0.8,1.0]`. Alert text still uses the production lifetime count |
 
 `GET /model/drift` appends one `drift_checks` row per feature (Alembic
 `0005_drift_checks`). A Prometheus scrape updates the PSI gauges and does not
@@ -564,7 +564,7 @@ through `EMP-407`.
 
 ```
 section=before
-status=drift
+status=ok
 model_version_id=1
 reference_samples=1475 reference_start=2026-01-05T07:40:00+00:00 reference_end=2026-01-17T00:08:43+00:00
 recent_samples=759 recent_start=2026-01-17T00:08:43+00:00 recent_end=2026-01-24T00:08:43+00:00
@@ -573,7 +573,7 @@ hour_of_day	0.045819	ok	1475	759
 door_frequency	0.012690	ok	1475	759
 zone_frequency	0.012690	ok	1475	759
 events_per_badge_per_hour	0.002218	ok	1412	715
-anomaly_score	1.241883	drift	1475	759
+anomaly_score	0.031658	ok	1475	759
 
 shift_events_inserted=224
 section=after
@@ -586,7 +586,7 @@ hour_of_day	1.108300	drift	1475	983
 door_frequency	2.881252	drift	1475	983
 zone_frequency	2.881252	drift	1475	983
 events_per_badge_per_hour	0.820588	drift	1412	771
-anomaly_score	1.496259	drift	1475	983
+anomaly_score	0.356930	drift	1475	983
 
 section=repeated_week_before
 status=ok
@@ -614,14 +614,31 @@ events_per_badge_per_hour	6.907741	drift	56	112
 anomaly_score	0.040286	ok	56	280
 ```
 
-On the seed-42 split, hour, door, zone, and badge-hour rate stay under 0.1.
-Anomaly score is already drift at 1.241883, so the overall status is drift
-before any extra shift. The recent window there is the holdout: 759 non-guard
-events. After the `GA-LOBBY` night shift, those four traffic features move to
-drift and anomaly score rises from 1.241883 to 1.496259. On the repeated week,
-every feature is 0 before the shift (status ok). After it, hour, door, and
-zone are 12.161429 and the badge-hour rate is 6.907741. Anomaly score stays
-ok at 0.040286. The overall status is drift.
+On the unshifted seed-42 split, every feature is under 0.1 and the status is
+ok. The recent window is the holdout: 759 non-guard events. Anomaly-score PSI
+there is 0.031658. After the `GA-LOBBY` night shift, hour, door, zone,
+badge-hour rate, and anomaly score are all drift. Anomaly score moves from
+0.031658 to 0.356930. On the repeated week, every feature is 0 before the
+shift (status ok). After it, hour, door, and zone are 12.161429 and the
+badge-hour rate is 6.907741. Anomaly score stays ok at 0.040286. The overall
+status is drift.
+
+The production alert score is a different path, and it false-alarms on this
+same unshifted split. Its anomaly-score PSI is 1.241883. Dropping the 59
+planted events on each side leaves PSI 1.302101. Five-fold out-of-fold scores
+on the training window, compared with the production scores on the holdout,
+are still drift at 1.187482. On the unlabelled events, hour, weekday, zone
+sensitivity, denial rate, and distinct doors per hour have the same median
+and 90th percentile in both windows. Travel speed is close: median 0.0031
+versus 0.0032, and 90th percentile 0.0188 versus 0.0203.
+`prior_granted_visits_to_zone` does not. It is a lifetime count of earlier
+grants to that zone, so it grows as a badge ages: training median 5 and 90th
+percentile 16, holdout median 20 and 90th percentile 28. The PSI score counts
+grants in the previous 7 days instead (training median 4, holdout median 9,
+90th percentile 10 on both sides) and fits one IsolationForest on the training
+rows of that matrix. Both windows are then scored by that model. Training rows
+are in-sample for it. On this seed that residual is the 0.031658 above. Alert
+text still uses the lifetime count. Thresholds are unchanged: 0.1 and 0.25.
 
 ## Design decisions
 
@@ -818,4 +835,4 @@ tests/                   rules, patrol metrics, API, recall, feedback, migration
 - The door catalog is fixed. Unknown doors are rejected rather than guessed. The site-access-manager demo gates and zone codes in the table above are part of that catalog.
 - A patrol swipe proves the card was presented at a reader, not that the guard inspected the room. A zone with no reader cannot be scored.
 - Access rules do not run on `person_type=guard`. See the patrol section.
-- On the seed-42 model, `GET /model/drift` is already drift because anomaly-score PSI on the holdout is 1.241883. Hour, door, zone, and badge-hour rate on that split are under 0.1. The `GA-LOBBY` night shift in Observability & drift is what moves those four features to drift. Prometheus and Grafana in the compose file are local processes.
+- Anomaly-score PSI uses a 7-day zone-grant count. The production alert score still uses the lifetime count, and that lifetime score on the unshifted seed-42 holdout is PSI 1.241883 because the count grows with tenure (training median 5, holdout median 20). The 7-day score on that split is PSI 0.031658, status ok. Prometheus and Grafana in the compose file are local processes.
