@@ -139,8 +139,18 @@ curl -s -H "X-API-Key: demo-api-key" \
   http://localhost:8000/model/metrics
 
 curl -s -H "X-API-Key: demo-api-key" \
+  http://localhost:8000/model/drift
+
+curl -s http://localhost:8000/metrics
+
+curl -s -H "X-API-Key: demo-api-key" \
   "http://localhost:8000/patrols/shifts?max_score=60"
 ```
+
+Prometheus is on [http://localhost:9090](http://localhost:9090) and Grafana is on
+[http://localhost:3000](http://localhost:3000). Grafana signs in as `admin` / `admin`,
+a local placeholder, and also allows an anonymous viewer. The provisioned
+dashboard is **Detector observability**. Kafka is not started by this compose file.
 
 Interactive docs are at [http://localhost:8000/docs](http://localhost:8000/docs).
 Health and the docs do not require a key. Every other route does (`X-API-Key`).
@@ -255,6 +265,8 @@ SAM_URL=http://localhost:8080 python scripts/e2e_sam_checkin.py
 | DELETE | `/suppressions/{id}` | Delete one rule and clear flags no remaining rule covers |
 | POST | `/model/train` | Fit on events before the last week, excluding confirmed false positives, and rescore |
 | GET | `/model/metrics` | In-sample and holdout precision, recall, and F1, false-positive rates, and Kafka counters |
+| GET | `/model/drift` | PSI of the recent window against the active model's training window |
+| GET | `/metrics` | Prometheus text. No API key |
 | GET | `/model/versions` | Training window, parameters, and metrics for each fit |
 | GET | `/patrols/routes` | List patrol routes |
 | POST | `/patrols/routes` | Define a route: ordered readers and an interval |
@@ -477,6 +489,140 @@ The v2 weekend detections are the holdout pair. The two Saturday grants on
 10 January stay missed, and five of the six 19:40 workshop swipes stay
 missed. Scores for those misses are under design decisions.
 
+## Observability & drift
+
+`GET /metrics` is Prometheus text for this API process. It does not require an
+API key. Request count and latency use the route template. Events ingested,
+alerts inserted, and scoring time are counted in the process that handled
+them. Kafka consumed, deduped, DLQ, and lag, the active `model_versions` id,
+and per-feature PSI are gauges refreshed from the database on each scrape, so
+they still show up when the consumer is a different process. Lag stays 0 until
+the consumer has written a sample. An alert increments one series per detector
+type on that alert, labeled with severity. Scoring time is one `sync_alerts`
+pass: rules, IsolationForest, and the alert write.
+
+`GET /model/drift` compares the recent window with the active model's training
+window using population stability index (PSI):
+
+```
+PSI = sum (recent_share - reference_share) * ln(recent_share / reference_share)
+```
+
+The reference window is the non-guard swipes the forest was fit on, from
+`window_start` up to `window_end`. The recent window is every non-guard swipe
+at or after `window_end`. Guards are omitted. A bin that is empty on both
+sides is dropped. A share of 0 is floored at `1e-6` and both sides are
+renormalized, so a new door or hour stays finite. That floor is why a brand-new
+category produces a large PSI: almost all of the mass sits in a bin the
+reference did not have.
+
+Status uses the rounded PSI. **ok** is below 0.1. **warn** is from 0.1 up to
+but not including 0.25. **drift** is 0.25 or higher. The payload status is the
+worst feature. Fewer than 30 samples on a side sets `limited_sample`. The
+status is still the PSI band. An empty side has null PSI and status ok.
+
+| Feature | What is compared |
+| --- | --- |
+| `hour_of_day` | 24 America/Chicago hours |
+| `door_frequency` | Door ids seen in either window |
+| `zone_frequency` | Zones seen in either window |
+| `events_per_badge_per_hour` | Swipe counts in each badge-hour, binned `1`, `2`, `3`, `4-5`, `6-10`, `11+`. The sample size is the number of buckets |
+| `anomaly_score` | Active-model scores in `[0.0,0.2)`, `[0.2,0.4)`, `[0.4,0.6)`, `[0.6,0.8)`, `[0.8,1.0]`. Features are built on the full occupant log |
+
+`GET /model/drift` appends one `drift_checks` row per feature (Alembic
+`0005_drift_checks`). A Prometheus scrape updates the PSI gauges and does not
+write that table.
+
+```mermaid
+flowchart LR
+  API[Detector API]
+  Prom[Prometheus]
+  Graf[Grafana]
+  API -->|"GET /metrics"| Prom
+  Prom --> Graf
+```
+
+`docker compose up` starts Prometheus and Grafana next to the API. Prometheus
+loads `observability/prometheus/alerts.yml`. Grafana provisions the Prometheus
+datasource and `observability/grafana/dashboards/detector.json`.
+
+| Alert | Expression | For |
+| --- | --- | --- |
+| DetectorDrift | max PSI by feature above 0.25 | 15m |
+| AlertStorm | more than 20 alert-series increments in 5m | 5m |
+| ConsumerLagHigh | consumer lag above 1000 messages | 10m |
+| DLQGrowing | DLQ total increased over 15m | 5m |
+| HighScoringLatency | scoring p95 above 2 seconds | 10m |
+
+The numbers below are the stdout of `python scripts/measure_drift.py` on this
+tree. The first pair is the seed-42 demo. The shift is 224 unlabeled swipes:
+badges `EMP-901` through `EMP-908`, door `GA-LOBBY`, four times at 02:10-02:16
+America/Chicago on each of the seven local days after the log's last swipe.
+The model is not retrained. The second pair is a repeated week at `HC-N1` at
+09:00, then the same kind of night shift on `GA-LOBBY` for badges `EMP-400`
+through `EMP-407`.
+
+```
+section=before
+status=drift
+model_version_id=1
+reference_samples=1475 reference_start=2026-01-05T07:40:00+00:00 reference_end=2026-01-17T00:08:43+00:00
+recent_samples=759 recent_start=2026-01-17T00:08:43+00:00 recent_end=2026-01-24T00:08:43+00:00
+feature	psi	status	reference_samples	recent_samples
+hour_of_day	0.045819	ok	1475	759
+door_frequency	0.012690	ok	1475	759
+zone_frequency	0.012690	ok	1475	759
+events_per_badge_per_hour	0.002218	ok	1412	715
+anomaly_score	1.241883	drift	1475	759
+
+shift_events_inserted=224
+section=after
+status=drift
+model_version_id=1
+reference_samples=1475 reference_start=2026-01-05T07:40:00+00:00 reference_end=2026-01-17T00:08:43+00:00
+recent_samples=983 recent_start=2026-01-17T00:08:43+00:00 recent_end=2026-01-30T08:16:00+00:00
+feature	psi	status	reference_samples	recent_samples
+hour_of_day	1.108300	drift	1475	983
+door_frequency	2.881252	drift	1475	983
+zone_frequency	2.881252	drift	1475	983
+events_per_badge_per_hour	0.820588	drift	1412	771
+anomaly_score	1.496259	drift	1475	983
+
+section=repeated_week_before
+status=ok
+model_version_id=1
+reference_samples=56 reference_start=2026-01-05T15:00:00+00:00 reference_end=2026-01-11T15:02:00+00:00
+recent_samples=56 recent_start=2026-01-11T15:02:00+00:00 recent_end=2026-01-18T15:02:00+00:00
+feature	psi	status	reference_samples	recent_samples
+hour_of_day	0.000000	ok	56	56
+door_frequency	0.000000	ok	56	56
+zone_frequency	0.000000	ok	56	56
+events_per_badge_per_hour	0.000000	ok	56	56
+anomaly_score	0.000000	ok	56	56
+
+repeated_week_shift_events_inserted=224
+section=repeated_week_after
+status=drift
+model_version_id=1
+reference_samples=56 reference_start=2026-01-05T15:00:00+00:00 reference_end=2026-01-11T15:02:00+00:00
+recent_samples=280 recent_start=2026-01-11T15:02:00+00:00 recent_end=2026-01-25T08:16:00+00:00
+feature	psi	status	reference_samples	recent_samples
+hour_of_day	12.161429	drift	56	280
+door_frequency	12.161429	drift	56	280
+zone_frequency	12.161429	drift	56	280
+events_per_badge_per_hour	6.907741	drift	56	112
+anomaly_score	0.040286	ok	56	280
+```
+
+On the seed-42 split, hour, door, zone, and badge-hour rate stay under 0.1.
+Anomaly score is already drift at 1.241883, so the overall status is drift
+before any extra shift. The recent window there is the holdout: 759 non-guard
+events. After the `GA-LOBBY` night shift, those four traffic features move to
+drift and anomaly score rises from 1.241883 to 1.496259. On the repeated week,
+every feature is 0 before the shift (status ok). After it, hour, door, and
+zone are 12.161429 and the badge-hour rate is 6.907741. Anomaly score stays
+ok at 0.040286. The overall status is drift.
+
 ## Design decisions
 
 **Rules plus a forest, not either one alone.** A rule is something an analyst
@@ -656,9 +802,11 @@ scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
 scripts/e2e_after_hours_swipe.py contract-compliant swipe against the e2e stack
 scripts/e2e_sam_checkin.py demo SAM check-in, then the detector badge profile
-alembic/                 Postgres migrations
+scripts/measure_drift.py PSI on seed 42 and on a repeated week, before and after a night shift
+alembic/                 Postgres migrations, including drift_checks
+observability/           Prometheus scrape and rules, Grafana datasource and dashboard
 docker-compose.e2e.yml   Kafka, detector, consumer, optional site-access-manager
-tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka
+tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka, PSI, drift
 ```
 
 ## Limitations
@@ -670,3 +818,4 @@ tests/                   rules, patrol metrics, API, recall, feedback, migration
 - The door catalog is fixed. Unknown doors are rejected rather than guessed. The site-access-manager demo gates and zone codes in the table above are part of that catalog.
 - A patrol swipe proves the card was presented at a reader, not that the guard inspected the room. A zone with no reader cannot be scored.
 - Access rules do not run on `person_type=guard`. See the patrol section.
+- On the seed-42 model, `GET /model/drift` is already drift because anomaly-score PSI on the holdout is 1.241883. Hour, door, zone, and badge-hour rate on that split are under 0.1. The `GA-LOBBY` night shift in Observability & drift is what moves those four features to drift. Prometheus and Grafana in the compose file are local processes.
