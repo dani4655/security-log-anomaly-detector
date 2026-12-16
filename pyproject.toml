@@ -19,6 +19,7 @@ dependencies = [
     "scikit-learn>=1.5",
     "pandas>=2.2",
     "numpy>=2.0",
+    "prometheus-client>=0.21",
     "joblib>=1.4",
     "python-multipart>=0.0.12",
     "aiokafka>=0.12",

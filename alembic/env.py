@@ -15,6 +15,7 @@ from detector.config import get_settings
 from detector.db import Base
 from detector.models import (
     Alert,
+    DriftCheck,
     Event,
     KafkaConsumerMetric,
     ModelVersion,
@@ -30,6 +31,7 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 assert Alert.__tablename__ == "alerts"
+assert DriftCheck.__tablename__ == "drift_checks"
 assert Event.__tablename__ == "events"
 assert KafkaConsumerMetric.__tablename__ == "kafka_consumer_metrics"
 assert ModelVersion.__tablename__ == "model_versions"

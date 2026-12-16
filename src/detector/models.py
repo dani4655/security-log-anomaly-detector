@@ -1,5 +1,7 @@
 """Persistence models for badge events, alerts, patrol assignments, and Kafka dedupe.
 
+Drift checks record one Population Stability Index row per feature.
+
 `planted_anomaly` is an evaluation label that ships with the synthetic log.
 Detectors must not read it. Metrics reads it after alerts are written.
 """
@@ -180,3 +182,28 @@ class ModelVersion(Base):
     training_events: Mapped[int] = mapped_column(Integer)
     excluded_event_count: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class DriftCheck(Base):
+    """One feature from a ``GET /model/drift`` call.
+
+    Scrapes of ``GET /metrics`` recompute PSI for the gauges and do not insert
+    rows.
+    """
+
+    __tablename__ = "drift_checks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    model_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("model_versions.id"), nullable=True
+    )
+    feature: Mapped[str] = mapped_column(String(64), index=True)
+    psi: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reference_samples: Mapped[int] = mapped_column(Integer)
+    recent_samples: Mapped[int] = mapped_column(Integer)
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recent_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recent_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

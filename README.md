@@ -142,8 +142,15 @@ curl -s -H "X-API-Key: demo-api-key" \
   "http://localhost:8000/patrols/shifts?max_score=60"
 ```
 
+The same Compose file also starts Prometheus on port 9090, Alertmanager on
+port 9093, and Grafana on port 3000. Grafana signs in anonymously as a viewer.
+The local admin user is `admin` / `admin`, a placeholder like the API key.
+The provisioned dashboard reads the Prometheus scrape of `/metrics`. Kafka
+stays off unless you use `docker-compose.e2e.yml`.
+
 Interactive docs are at [http://localhost:8000/docs](http://localhost:8000/docs).
-Health and the docs do not require a key. Every other route does (`X-API-Key`).
+Health, `/metrics`, and the docs do not require a key. Every other route does
+(`X-API-Key`).
 
 The Postgres volume keeps the seed across restarts. To load it again, remove the
 volume (`docker compose down -v`) and start over.
@@ -244,6 +251,7 @@ SAM_URL=http://localhost:8080 python scripts/e2e_sam_checkin.py
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Process and database status |
+| GET | `/metrics` | Prometheus text exposition. No API key |
 | POST | `/events` | One event, a JSON array, or `{"events": [...]}` |
 | POST | `/events/upload` | CSV upload |
 | GET | `/alerts` | Filter by severity, zone, site-local date, status, or badge. `include_suppressed` defaults to false |
@@ -255,6 +263,7 @@ SAM_URL=http://localhost:8080 python scripts/e2e_sam_checkin.py
 | DELETE | `/suppressions/{id}` | Delete one rule and clear flags no remaining rule covers |
 | POST | `/model/train` | Fit on events before the last week, excluding confirmed false positives, and rescore |
 | GET | `/model/metrics` | In-sample and holdout precision, recall, and F1, false-positive rates, and Kafka counters |
+| GET | `/model/drift` | Per-feature PSI of recent occupant events against the active model's training window |
 | GET | `/model/versions` | Training window, parameters, and metrics for each fit |
 | GET | `/patrols/routes` | List patrol routes |
 | POST | `/patrols/routes` | Define a route: ordered readers and an interval |
@@ -477,6 +486,111 @@ The v2 weekend detections are the holdout pair. The two Saturday grants on
 10 January stay missed, and five of the six 19:40 workshop swipes stay
 missed. Scores for those misses are under design decisions.
 
+## Observability and drift
+
+`GET /metrics` is a Prometheus text scrape. It counts HTTP requests and
+latency by route template, events stored by source, and detectors on newly
+inserted alerts by type and severity. An alert with two detectors increments
+the counter twice. Updating an open alert does not. The scoring histogram is
+the time to score the stored occupant log with the active IsolationForest.
+Kafka consumed, deduped, and dead-letter totals, plus consumer lag, are gauges
+copied from the database on each scrape, because the consumer is a separate
+process. Lag is 0 on that scrape until the consumer has stored a sample.
+`GET /model/metrics` still returns null for lag in that case. The active model
+version is both a gauge (`detector_active_model_version`) and an info metric
+(`detector_active_model_info`). Per-feature PSI is the gauge
+`detector_feature_psi`. Scrapes recompute PSI and do not write `drift_checks`.
+
+Population Stability Index compares two distributions. For each bin,
+
+`PSI = sum((recent_share - reference_share) * ln(recent_share / reference_share))`.
+
+The reference is every non-guard event in the active model version's training
+window, `[window_start, window_end)`. The recent side is every non-guard event
+at or after `window_end`. Guards stay out, the same way they stay out of the
+forest. The features are site-local hour, door frequency, zone frequency,
+events for the same badge in the same local hour (bins 1, 2, 3, 4, and 5 or
+more), and the IsolationForest score in five bins from 0 to 1. A bin that is
+empty on one side is floored to 0.000001 before the shares are normalized, so
+the log stays finite. Bins empty on both sides are omitted.
+
+PSI below 0.1 is `ok`. PSI from 0.1 up to but not including 0.25 is `warn`.
+PSI of 0.25 or more is `drift`. `reliable` is true only when both windows have
+at least 30 events. The status is still computed below that. `GET /model/drift`
+returns each feature, the windows, the sample sizes, and the worst status. It
+also stores one `drift_checks` row per feature (Alembic `0005_drift_checks`).
+
+`observability/prometheus/rules/detector.yml` is loaded by the Compose
+Prometheus. `DetectorDrift` fires when a feature's PSI stays above 0.25 for
+15 minutes and both windows have at least 30 events. `AlertStorm`,
+`ConsumerLagHigh`, `DLQGrowing`, and `HighScoringLatency` are in the same
+file. Alertmanager accepts those alerts and does not forward them. The Grafana
+dashboard JSON is committed and provisioned. Its panels are request rate,
+request p95 latency, alerts by severity, Kafka lag, the dead-letter gauge,
+and PSI by feature. Nothing in this repository is deployed.
+
+The numbers below are the full output of `python scripts/demo_drift.py` on
+this tree. The baseline is sixteen days of the same office-hour mix on the
+fictional campus, with a fresh set of badges each day. After the fit, the
+script inserts 160 granted swipes at `GA-DATA_HALL` at 02:00 America/Chicago
+on 21 January. That reader is in the catalog and is absent from the baseline.
+The run is deterministic on this interpreter. It is not a claim about a live
+building.
+
+```text
+=== before ===
+overall_status=ok
+reliable=true
+model_version_id=1
+reference_samples=352
+recent_samples=288
+window_start=2026-01-05T14:00:00Z
+window_end=2026-01-13T22:00:00Z
+recent_start=2026-01-13T22:00:00Z
+recent_end=2026-01-20T22:00:00Z
+min_samples=30
+ok_below=0.1
+drift_at=0.25
+hour_of_day psi=0.0102 status=ok reliable=true
+door_frequency psi=0.0000 status=ok reliable=true
+zone_frequency psi=0.0000 status=ok reliable=true
+events_per_badge_per_hour psi=0.0000 status=ok reliable=true
+anomaly_score psi=0.0551 status=ok reliable=true
+=== after ===
+overall_status=drift
+reliable=true
+model_version_id=1
+reference_samples=352
+recent_samples=448
+window_start=2026-01-05T14:00:00Z
+window_end=2026-01-13T22:00:00Z
+recent_start=2026-01-13T22:00:00Z
+recent_end=2026-01-21T08:19:00Z
+min_samples=30
+ok_below=0.1
+drift_at=0.25
+hour_of_day psi=6.8266 status=drift reliable=true
+door_frequency psi=6.8183 status=drift reliable=true
+zone_frequency psi=6.8183 status=drift reliable=true
+events_per_badge_per_hour psi=6.8183 status=drift reliable=true
+anomaly_score psi=0.3395 status=drift reliable=true
+```
+
+Before the night cluster, overall status is `ok`. The largest PSI is
+`anomaly_score` at 0.0551. After the cluster, overall status is `drift`.
+Hour of day is 6.8266. Door frequency, zone frequency, and events per badge
+per hour are 6.8183. The anomaly-score PSI is 0.3395. Reference size stays
+352. The recent window grows from 288 events to 448.
+
+```bash
+python scripts/demo_drift.py
+
+curl -s http://localhost:8000/metrics
+
+curl -s -H "X-API-Key: demo-api-key" \
+  http://localhost:8000/model/drift
+```
+
 ## Design decisions
 
 **Rules plus a forest, not either one alone.** A rule is something an analyst
@@ -637,6 +751,7 @@ ruff check .
 ruff format --check .
 pytest
 python -m detector.evaluate
+python scripts/demo_drift.py
 ```
 
 GitHub Actions on pull requests runs ruff, pytest, and `docker build`. The
@@ -651,14 +766,16 @@ REQUIRE_KAFKA_INTEGRATION=true pytest tests/test_kafka_integration.py
 
 ```
 src/detector/            FastAPI app, models, seed, synthetic log, evaluation, Kafka consumer
-src/detector/services/   rules, features, forest, patrol scores, alert pipeline
+src/detector/services/   rules, features, forest, patrol scores, alert pipeline, PSI, Prometheus
 scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
+scripts/demo_drift.py    PSI before and after a shifted synthetic pattern
 scripts/e2e_after_hours_swipe.py contract-compliant swipe against the e2e stack
 scripts/e2e_sam_checkin.py demo SAM check-in, then the detector badge profile
-alembic/                 Postgres migrations
+alembic/                 Postgres migrations, including drift_checks
+observability/           Prometheus rules, Alertmanager, Grafana dashboard
 docker-compose.e2e.yml   Kafka, detector, consumer, optional site-access-manager
-tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka
+tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka, PSI
 ```
 
 ## Limitations
@@ -670,3 +787,4 @@ tests/                   rules, patrol metrics, API, recall, feedback, migration
 - The door catalog is fixed. Unknown doors are rejected rather than guessed. The site-access-manager demo gates and zone codes in the table above are part of that catalog.
 - A patrol swipe proves the card was presented at a reader, not that the guard inspected the room. A zone with no reader cannot be scored.
 - Access rules do not run on `person_type=guard`. See the patrol section.
+- Drift PSI compares the stored occupant log with the active model's training window. It is not a live-building monitor. Below 30 events in either window, `reliable` is false and `DetectorDrift` does not fire. `GET /metrics` publishes Kafka lag as 0 until the consumer stores a sample.

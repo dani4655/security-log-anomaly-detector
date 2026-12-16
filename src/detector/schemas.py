@@ -365,3 +365,48 @@ class GuardPatrolSummary(BaseModel):
     lowest_score: float
     highest_score: float
     shifts: list[PatrolShiftTrend]
+
+
+DriftStatus = Literal["ok", "warn", "drift"]
+
+
+class DriftThresholds(BaseModel):
+    ok_below: float = Field(description="PSI below this value is ok.")
+    drift_at: float = Field(description="PSI at or above this value is drift.")
+
+
+class FeatureDrift(BaseModel):
+    feature: str
+    description: str
+    psi: float | None
+    status: DriftStatus
+    reference_samples: int
+    recent_samples: int
+    reliable: bool
+
+
+class DriftResponse(BaseModel):
+    """PSI of recent occupant events against the active model's training window."""
+
+    model_version_id: int | None
+    trained_at: datetime | None = None
+    window_start: datetime | None = None
+    window_end: datetime | None = None
+    recent_start: datetime | None = Field(
+        default=None,
+        description="Start of the recent window. This is the training window end.",
+    )
+    recent_end: datetime | None = Field(
+        default=None,
+        description="Timestamp of the latest occupant event in the recent window.",
+    )
+    reference_samples: int
+    recent_samples: int
+    min_samples: int = Field(
+        description="Both windows need at least this many events before reliable is true."
+    )
+    thresholds: DriftThresholds
+    status: DriftStatus
+    reliable: bool
+    features: list[FeatureDrift]
+    note: str

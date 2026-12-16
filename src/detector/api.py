@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from detector.schemas import (
     AlertRead,
     AlertUpdate,
     BadgeProfile,
+    DriftResponse,
     EventBatch,
     EventCreate,
     GuardPatrolSummary,
@@ -36,16 +38,20 @@ from detector.schemas import (
     SuppressionRead,
     TimelineSwipe,
 )
+from detector.services.drift import measure_drift
 from detector.services.feedback import apply_suppressions
 from detector.services.ingest import IngestError, parse_csv, store_and_score
 from detector.services.metrics import evaluate
 from detector.services.model import model_path
 from detector.services.patrol import shift_alerts, shift_timeline
 from detector.services.profiles import build_profile
+from detector.services.prom import refresh_prometheus, render_metrics
 from detector.services.training import TrainingError, run_training
 from detector.site import DOORS, SITE_TIMEZONE, as_utc
 
 MAX_CSV_BYTES = 5_000_000
+
+logger = logging.getLogger(__name__)
 
 public_router = APIRouter()
 private_router = APIRouter(dependencies=[Depends(require_api_key)])
@@ -71,6 +77,25 @@ def health() -> HealthResponse | JSONResponse:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content=body.model_dump()
         )
     return body
+
+
+@public_router.get("/metrics", tags=["health"])
+def prometheus_metrics(session: Session = Depends(get_session)) -> Response:
+    """Prometheus text exposition. No API key.
+
+    Request counters and the scoring histogram are process-local. Kafka
+    gauges, the active model version, and per-feature PSI are refreshed from
+    the database on each scrape. PSI is not written to ``drift_checks`` here.
+    ``kafka_consumer_lag`` is 0 until the consumer has stored a sample.
+    ``GET /model/metrics`` still returns null for that field.
+    """
+
+    try:
+        refresh_prometheus(session)
+    except Exception:
+        logger.exception("prometheus database gauges were not refreshed")
+    payload, media_type = render_metrics()
+    return Response(content=payload, media_type=media_type)
 
 
 @private_router.post(
@@ -266,6 +291,20 @@ def model_versions(session: Session = Depends(get_session)) -> list[ModelVersion
 
     rows = session.scalars(select(ModelVersion).order_by(ModelVersion.id.desc())).all()
     return [_version_read(row) for row in rows]
+
+
+@private_router.get("/model/drift", response_model=DriftResponse, tags=["model"])
+def model_drift(session: Session = Depends(get_session)) -> DriftResponse:
+    """PSI of recent occupant events against the active model's training window.
+
+    Status is ok below 0.1, warn from 0.1 up to but not including 0.25, and
+    drift at 0.25 or above. One row per feature is stored in ``drift_checks``.
+    """
+
+    report = measure_drift(session, persist=True)
+    if report is None:
+        raise HTTPException(status_code=404, detail="No trained model. POST /model/train first.")
+    return DriftResponse.model_validate(report)
 
 
 @private_router.post(

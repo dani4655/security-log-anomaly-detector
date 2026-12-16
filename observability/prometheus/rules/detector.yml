@@ -1,0 +1,57 @@
+# Local alert rules. Thresholds here are the paging rules, not measured results.
+# Nothing in this file is deployed.
+
+groups:
+  - name: detector
+    rules:
+      - alert: DetectorDrift
+        expr: |
+          detector_feature_psi > 0.25
+          and detector_drift_reference_samples >= 30
+          and detector_drift_recent_samples >= 30
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PSI for {{ $labels.feature }} is above 0.25"
+          description: "Recent occupant events have drifted from the training window for {{ $labels.feature }} (PSI {{ $value }})."
+
+      - alert: AlertStorm
+        expr: sum(rate(detector_alerts_raised_total[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alerts are being raised faster than 1 per second"
+          description: "The 5-minute rate of detector_alerts_raised_total is above 1."
+
+      - alert: ConsumerLagHigh
+        expr: detector_kafka_consumer_lag > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer lag is above 1000 messages"
+          description: "detector_kafka_consumer_lag has been above 1000 for 10 minutes. The gauge is 0 until the consumer stores a sample."
+
+      - alert: DLQGrowing
+        expr: delta(detector_kafka_dlq[15m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Kafka dead-letter gauge increased"
+          description: "detector_kafka_dlq rose over the last 15 minutes and stayed elevated."
+
+      - alert: HighScoringLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(detector_scoring_latency_seconds_bucket[5m]))
+          ) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scoring p95 latency is above 1 second"
+          description: "The 5-minute p95 of detector_scoring_latency_seconds is above 1 second."

@@ -1,4 +1,7 @@
-"""API key check for every route except health and the OpenAPI docs."""
+"""API key check for private routes.
+
+Health, Prometheus metrics, and the OpenAPI docs are public.
+"""
 
 from __future__ import annotations
 
