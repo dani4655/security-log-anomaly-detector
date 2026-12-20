@@ -79,6 +79,7 @@ class AlertRead(BaseModel):
     note: str | None
     feedback_reason: FalsePositiveReason | None = None
     suppressed: bool = False
+    escalated_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -397,6 +398,101 @@ class DriftFeatureRead(BaseModel):
     limited_sample: bool = Field(
         description="True when either side has fewer than 30 samples, or PSI could not be computed."
     )
+
+
+WebhookTier = Literal["primary", "escalation"]
+WebhookDeliveryStatus = Literal["pending", "delivered", "dead_letter"]
+WebhookEventType = Literal["alert.created", "alert.escalated"]
+
+
+class WebhookCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80, examples=["soc-primary"])
+    url: str = Field(
+        min_length=1, max_length=2048, examples=["https://hooks.glassmere.example/soc"]
+    )
+    secret: str = Field(min_length=8, max_length=256)
+    min_severity: Severity = "high"
+    tier: WebhookTier = "primary"
+    enabled: bool = True
+
+    @field_validator("name", "url", "secret")
+    @classmethod
+    def strip_text(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("value is required")
+        return text
+
+
+class WebhookUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    url: str | None = Field(default=None, min_length=1, max_length=2048)
+    secret: str | None = Field(default=None, min_length=8, max_length=256)
+    min_severity: Severity | None = None
+    tier: WebhookTier | None = None
+    enabled: bool | None = None
+
+    @field_validator("name", "url", "secret")
+    @classmethod
+    def strip_optional(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            raise ValueError("value is required")
+        return text
+
+    @model_validator(mode="after")
+    def require_a_change(self) -> WebhookUpdate:
+        if all(
+            getattr(self, field) is None
+            for field in ("name", "url", "secret", "min_severity", "tier", "enabled")
+        ):
+            raise ValueError("Provide at least one field to update")
+        return self
+
+
+class WebhookRead(BaseModel):
+    id: int
+    name: str
+    url: str
+    secret: str
+    min_severity: Severity
+    tier: WebhookTier
+    enabled: bool
+    created_at: datetime
+
+
+class WebhookCreated(WebhookRead):
+    """Create response. `secret` is the plaintext value, returned only here."""
+
+
+class WebhookDeliveryRead(BaseModel):
+    id: int
+    alert_id: int
+    target_id: int
+    event_type: WebhookEventType
+    payload_json: dict[str, Any]
+    status: WebhookDeliveryStatus
+    attempts: int
+    max_attempts: int
+    next_attempt_at: datetime
+    last_http_status: int | None
+    last_error: str | None
+    created_at: datetime
+    delivered_at: datetime | None
+
+
+class DispatchOnceResponse(BaseModel):
+    claimed: int
+    delivered: int
+    retried: int
+    dead_lettered: int
+
+
+class EscalateOnceResponse(BaseModel):
+    escalated: int
+    deliveries_enqueued: int
 
 
 class DriftResponse(BaseModel):
