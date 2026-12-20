@@ -19,7 +19,9 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     false,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -71,6 +73,7 @@ class Alert(Base):
         Boolean, default=False, server_default=false(), index=True
     )
     patrol_shift_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
@@ -206,3 +209,76 @@ class DriftCheck(Base):
     reference_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     recent_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     recent_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WebhookTarget(Base):
+    """An HTTP receiver for alert notifications.
+
+    `secret` signs the body. Read APIs never return it in plaintext after the
+    create response. `tier` is `primary` for the first notice and `escalation`
+    for an SLA miss.
+    """
+
+    __tablename__ = "webhook_targets"
+    __table_args__ = (
+        CheckConstraint(
+            "min_severity IN ('low', 'medium', 'high', 'critical')",
+            name="ck_webhook_targets_min_severity",
+        ),
+        CheckConstraint(
+            "tier IN ('primary', 'escalation')",
+            name="ck_webhook_targets_tier",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    url: Mapped[str] = mapped_column(String(2048))
+    secret: Mapped[str] = mapped_column(String(256))
+    min_severity: Mapped[str] = mapped_column(String(16))
+    tier: Mapped[str] = mapped_column(String(16), index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class WebhookDelivery(Base):
+    """One outbound attempt queue row for an alert and a target.
+
+    `(alert_id, target_id, event_type)` is unique so ingest and the escalation
+    sweep can enqueue without sending the same notice twice.
+    """
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "alert_id",
+            "target_id",
+            "event_type",
+            name="uq_webhook_deliveries_alert_target_event",
+        ),
+        Index("ix_webhook_deliveries_status_next_attempt_at", "status", "next_attempt_at"),
+        CheckConstraint(
+            "event_type IN ('alert.created', 'alert.escalated')",
+            name="ck_webhook_deliveries_event_type",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'delivered', 'dead_letter')",
+            name="ck_webhook_deliveries_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    alert_id: Mapped[int] = mapped_column(ForeignKey("alerts.id", ondelete="CASCADE"), index=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("webhook_targets.id", ondelete="CASCADE"), index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(32))
+    payload_json: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    last_http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
