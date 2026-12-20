@@ -30,6 +30,21 @@ class Settings(BaseSettings):
     kafka_dlq_topic: str = "site.gate-events.dlq"
     kafka_retry_min_seconds: float = 0.5
     kafka_retry_max_seconds: float = 30.0
+    # Off by default so the API process does not start a delivery loop.
+    # `python -m detector.webhook_worker` is the separate process.
+    webhook_worker_in_process: bool = False
+    webhook_allow_local_urls: bool = False
+    webhook_http_timeout_seconds: float = 5.0
+    webhook_max_attempts: int = 5
+    webhook_backoff_base_seconds: float = 2.0
+    webhook_backoff_max_seconds: float = 300.0
+    webhook_dispatch_batch_size: int = 20
+    webhook_worker_poll_seconds: float = 2.0
+    webhook_signature_max_age_seconds: int = 300
+    webhook_sla_critical_minutes: int = 15
+    webhook_sla_high_minutes: int = 60
+    webhook_sla_medium_minutes: int = 0
+    webhook_sla_low_minutes: int = 0
 
 
 @lru_cache
