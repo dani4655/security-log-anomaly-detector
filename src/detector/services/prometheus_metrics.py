@@ -90,6 +90,21 @@ DRIFT_RECENT_SAMPLES = Gauge(
     "detector_drift_recent_samples",
     "Non-guard events at or after the active model's training window end.",
 )
+WEBHOOK_DELIVERIES = Counter(
+    "detector_webhook_deliveries_total",
+    "Webhook delivery attempts finished by this process.",
+    ["status", "event_type"],
+)
+WEBHOOK_DELIVERY_DURATION = Histogram(
+    "detector_webhook_delivery_duration_seconds",
+    "Seconds spent on one webhook HTTP POST, including signing.",
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
+ALERT_ESCALATIONS = Counter(
+    "detector_alert_escalations_total",
+    "Open alerts marked escalated after missing the configured SLA.",
+    ["severity"],
+)
 
 EXPOSITION_MEDIA_TYPE = CONTENT_TYPE_PLAIN_0_0_4
 

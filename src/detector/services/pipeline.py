@@ -241,6 +241,7 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
     existing = {row.fingerprint: row for row in session.scalars(select(Alert))}
     seen: set[str] = set()
     created = 0
+    new_alerts: list[Alert] = []
     raised: list[tuple[str, str]] = []
     now = datetime.now(UTC)
     for hit in hits:
@@ -267,28 +268,28 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
                 row.patrol_shift_id = hit.patrol_shift_id
                 row.updated_at = now
             continue
-        session.add(
-            Alert(
-                fingerprint=token,
-                badge_id=hit.badge_id,
-                zone=hit.zone,
-                door_id=hit.door_id,
-                zone_sensitivity=hit.zone_sensitivity,
-                severity=hit.severity,
-                score=score,
-                reasons=list(hit.reasons),
-                detectors=list(hit.rules),
-                event_ids=event_ids,
-                occurred_at=hit.occurred_at,
-                patrol_shift_id=hit.patrol_shift_id,
-                status="open",
-                note=None,
-                feedback_reason=None,
-                suppressed=False,
-                created_at=now,
-                updated_at=now,
-            )
+        row = Alert(
+            fingerprint=token,
+            badge_id=hit.badge_id,
+            zone=hit.zone,
+            door_id=hit.door_id,
+            zone_sensitivity=hit.zone_sensitivity,
+            severity=hit.severity,
+            score=score,
+            reasons=list(hit.reasons),
+            detectors=list(hit.rules),
+            event_ids=event_ids,
+            occurred_at=hit.occurred_at,
+            patrol_shift_id=hit.patrol_shift_id,
+            status="open",
+            note=None,
+            feedback_reason=None,
+            suppressed=False,
+            created_at=now,
+            updated_at=now,
         )
+        session.add(row)
+        new_alerts.append(row)
         created += 1
         for name in hit.rules or ["unknown"]:
             raised.append((name, hit.severity))
@@ -299,6 +300,9 @@ def _upsert(session: Session, hits: list[RuleHit], *, family: str) -> int:
             session.delete(row)
     session.flush()
     apply_suppressions(session, now=now)
+    from detector.services.webhooks import enqueue_created_alerts
+
+    enqueue_created_alerts(session, new_alerts)
     for name, severity in raised:
         ALERTS_RAISED.labels(type=name, severity=severity).inc()
     return created
