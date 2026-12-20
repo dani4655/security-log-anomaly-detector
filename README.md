@@ -273,6 +273,14 @@ SAM_URL=http://localhost:8080 python scripts/e2e_sam_checkin.py
 | GET | `/patrols/shifts` | List scored shifts; filter by guard, date, and score |
 | GET | `/patrols/shifts/{id}` | One shift: metrics, findings, timeline, and patrol alerts |
 | GET | `/patrols/guards/{badge_id}/summary` | Per-shift scores for one guard |
+| POST | `/webhooks` | Register a receiver. The plaintext secret is returned only here |
+| GET | `/webhooks` | List receivers. Secrets are masked |
+| PATCH | `/webhooks/{id}` | Update a receiver |
+| DELETE | `/webhooks/{id}` | Delete a receiver and its delivery rows |
+| GET | `/webhooks/deliveries` | Filter by status, alert_id, or target_id |
+| POST | `/webhooks/deliveries/{id}/replay` | Move a dead-letter row back to pending |
+| POST | `/webhooks/dispatch-once` | Claim due deliveries and POST them once |
+| POST | `/webhooks/escalate-once` | Run one SLA escalation sweep |
 
 Dates in filters are America/Chicago calendar dates. Stored timestamps are UTC.
 Door, zone, and sensitivity must match the catalog above.
@@ -687,10 +695,11 @@ out of the forest fit, and scored as patrol quality instead. The tradeoff is
 real: a stolen guard card does not raise an off-hours or impossible-travel
 alert. A rushed sequence shows up as a patrol finding.
 
-**Tests use SQLite. The demo uses Postgres.** The SQLAlchemy models and the
-Alembic migration are the same schema. Integration tests call the API through
-the ASGI app. The recall test loads the seed-42 CSV and asserts recall of at
-least 0.8, and recall of 1.0 on the five rule-backed types.
+**The demo uses Postgres.** The SQLAlchemy models and the Alembic migration
+are the same schema. Integration tests call the API through the ASGI app.
+Set `TEST_DATABASE_URL` to run that suite on PostgreSQL. The recall test
+loads the seed-42 CSV and asserts recall of at least 0.8, and recall of 1.0
+on the five rule-backed types.
 
 ## Patrol quality from badge readers
 
@@ -792,6 +801,70 @@ A swipe proves the badge was presented at that door. It does not prove the
 guard looked at the room, and it will not notice a patrol that stays inside
 a zone with no reader.
 
+## Webhooks and SLA escalation
+
+New non-suppressed alerts enqueue `alert.created` deliveries for enabled
+primary receivers whose `min_severity` is met. The enqueue happens in the
+same database transaction as the alert write. An open, unacknowledged alert
+that stays unacked past the SLA (`critical` 15 minutes, `high` 60 minutes by
+default) is marked `escalated_at` once and enqueues `alert.escalated` for
+enabled escalation receivers.
+
+The API process does not start a delivery loop unless
+`WEBHOOK_WORKER_IN_PROCESS=true`. `python -m detector.webhook_worker` is the
+separate process. Kafka stays off unless `KAFKA_ENABLED=true`. Target URLs
+must be http(s). Loopback, private, and link-local addresses are rejected
+unless `WEBHOOK_ALLOW_LOCAL_URLS=true`, which is only for a local test
+receiver. Nothing in this repository is deployed.
+
+Each POST is signed with HMAC-SHA256 over `<unix_timestamp>.<raw_body>`.
+Headers: `X-Detector-Timestamp`, `X-Detector-Signature: sha256=<hex>`,
+`X-Detector-Delivery-Id`. The create response is the only time the secret is
+returned in plaintext. Later reads show `********`.
+
+```bash
+curl -s -H "X-API-Key: demo-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "soc-primary",
+    "url": "https://hooks.glassmere.example/soc/primary",
+    "secret": "glassmere-hook-secret",
+    "min_severity": "high",
+    "tier": "primary"
+  }' \
+  http://localhost:8000/webhooks
+
+curl -s -H "X-API-Key: demo-api-key" \
+  http://localhost:8000/webhooks
+
+curl -s -H "X-API-Key: demo-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "soc-escalation",
+    "url": "https://hooks.glassmere.example/soc/escalation",
+    "secret": "glassmere-escalation-secret",
+    "min_severity": "high",
+    "tier": "escalation"
+  }' \
+  http://localhost:8000/webhooks
+
+curl -s -H "X-API-Key: demo-api-key" \
+  -X POST http://localhost:8000/webhooks/dispatch-once
+
+curl -s -H "X-API-Key: demo-api-key" \
+  -X POST http://localhost:8000/webhooks/escalate-once
+
+curl -s -H "X-API-Key: demo-api-key" \
+  "http://localhost:8000/webhooks/deliveries?status=dead_letter"
+
+curl -s -H "X-API-Key: demo-api-key" \
+  -X POST http://localhost:8000/webhooks/deliveries/1/replay
+```
+
+`GET /metrics` adds `detector_webhook_deliveries_total`,
+`detector_webhook_delivery_duration_seconds`, and
+`detector_alert_escalations_total`. Schema is Alembic `0006_alert_webhooks`.
+
 ## Tests and CI
 
 ```bash
@@ -802,9 +875,9 @@ pytest
 python -m detector.evaluate
 ```
 
-GitHub Actions on pull requests runs ruff, pytest, and `docker build`. The
-Kafka broker test is skipped in the unit job. The docker job runs it with
-Testcontainers:
+GitHub Actions on pull requests runs ruff, pytest against PostgreSQL, and
+`docker build`. The Kafka broker test is skipped in the unit job. The docker
+job runs it with Testcontainers:
 
 ```bash
 REQUIRE_KAFKA_INTEGRATION=true pytest tests/test_kafka_integration.py
@@ -813,17 +886,17 @@ REQUIRE_KAFKA_INTEGRATION=true pytest tests/test_kafka_integration.py
 ## Layout
 
 ```
-src/detector/            FastAPI app, models, seed, synthetic log, evaluation, Kafka consumer
-src/detector/services/   rules, features, forest, patrol scores, alert pipeline
+src/detector/            FastAPI app, models, seed, synthetic log, evaluation, Kafka consumer, webhook worker
+src/detector/services/   rules, features, forest, patrol scores, alert pipeline, webhook delivery
 scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
 scripts/e2e_after_hours_swipe.py contract-compliant swipe against the e2e stack
 scripts/e2e_sam_checkin.py demo SAM check-in, then the detector badge profile
 scripts/measure_drift.py PSI on seed 42 and on a repeated week, before and after a night shift
-alembic/                 Postgres migrations, including drift_checks
+alembic/                 Postgres migrations, including drift_checks and alert webhooks
 observability/           Prometheus scrape and rules, Grafana datasource and dashboard
 docker-compose.e2e.yml   Kafka, detector, consumer, optional site-access-manager
-tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka, PSI, drift
+tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka, PSI, drift, webhooks
 ```
 
 ## Limitations
@@ -836,3 +909,4 @@ tests/                   rules, patrol metrics, API, recall, feedback, migration
 - A patrol swipe proves the card was presented at a reader, not that the guard inspected the room. A zone with no reader cannot be scored.
 - Access rules do not run on `person_type=guard`. See the patrol section.
 - Anomaly-score PSI uses a 7-day zone-grant count. The production alert score still uses the lifetime count, and that lifetime score on the unshifted seed-42 holdout is PSI 1.241883 because the count grows with tenure (training median 5, holdout median 20). The 7-day score on that split is PSI 0.031658, status ok. Prometheus and Grafana in the compose file are local processes.
+- Webhook delivery is off in the API process by default. A local receiver on loopback needs `WEBHOOK_ALLOW_LOCAL_URLS=true`. SLA escalation skips acknowledged and false-positive alerts, and an alert escalates at most once.

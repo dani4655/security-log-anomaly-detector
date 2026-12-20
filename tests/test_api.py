@@ -60,6 +60,14 @@ def test_openapi_lists_every_operation(client):
             "GET /patrols/shifts",
             "GET /patrols/shifts/{shift_id}",
             "GET /patrols/guards/{badge_id}/summary",
+            "POST /webhooks",
+            "GET /webhooks",
+            "GET /webhooks/deliveries",
+            "POST /webhooks/deliveries/{delivery_id}/replay",
+            "POST /webhooks/dispatch-once",
+            "POST /webhooks/escalate-once",
+            "PATCH /webhooks/{webhook_id}",
+            "DELETE /webhooks/{webhook_id}",
         ]
     )
     assert "ApiKey" in spec["components"]["securitySchemes"]
