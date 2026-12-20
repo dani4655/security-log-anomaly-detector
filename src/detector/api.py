@@ -560,6 +560,7 @@ def _alert_read(row: Alert) -> AlertRead:
         note=row.note,
         feedback_reason=row.feedback_reason,  # type: ignore[arg-type]
         suppressed=bool(row.suppressed),
+        escalated_at=None if row.escalated_at is None else as_utc(row.escalated_at),
         created_at=as_utc(row.created_at),
         updated_at=as_utc(row.updated_at),
     )

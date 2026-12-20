@@ -23,6 +23,8 @@ from detector.models import (
     PatrolShift,
     ProcessedEvent,
     Suppression,
+    WebhookDelivery,
+    WebhookTarget,
 )
 
 config = context.config
@@ -39,6 +41,8 @@ assert PatrolShift.__tablename__ == "patrol_shifts"
 assert ProcessedEvent.__tablename__ == "processed_events"
 assert Suppression.__tablename__ == "suppressions"
 assert DriftCheck.__tablename__ == "drift_checks"
+assert WebhookTarget.__tablename__ == "webhook_targets"
+assert WebhookDelivery.__tablename__ == "webhook_deliveries"
 
 
 def run_migrations_offline() -> None:

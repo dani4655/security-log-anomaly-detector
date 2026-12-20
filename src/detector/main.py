@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
@@ -13,6 +14,8 @@ from detector.config import get_settings
 from detector.db import session_scope
 from detector.seed import ensure_demo_data
 from detector.services.prometheus_metrics import install_http_metrics
+from detector.webhook_api import router as webhook_router
+from detector.webhook_worker import run_worker
 
 DESCRIPTION = """
 Detects anomalous physical-access badge events for a fictional campus, and
@@ -43,7 +46,16 @@ def create_app() -> FastAPI:
         if settings.seed_on_startup:
             with session_scope() as session:
                 ensure_demo_data(session)
-        yield
+        worker_task: asyncio.Task[None] | None = None
+        if settings.webhook_worker_in_process:
+            worker_task = asyncio.create_task(run_worker())
+        try:
+            yield
+        finally:
+            if worker_task is not None:
+                worker_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker_task
 
     app = FastAPI(
         title="Badge Log Anomaly Detector",
@@ -74,10 +86,17 @@ def create_app() -> FastAPI:
                 "name": "patrols",
                 "description": "Routes and per-shift patrol quality from badge readers.",
             },
+            {
+                "name": "webhooks",
+                "description": (
+                    "Alert webhook targets, signed delivery, replay, and SLA escalation."
+                ),
+            },
         ],
     )
     app.include_router(public_router)
     app.include_router(private_router)
+    app.include_router(webhook_router)
     install_http_metrics(app)
     return app
 
