@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 
 from detector.auth import require_api_key
 from detector.db import get_session, session_scope
+from detector.investigation.schemas import InvestigationResponse
+from detector.investigation.service import AlertNotFoundError, investigate_alert
 from detector.models import Alert, ModelVersion, PatrolRoute, PatrolShift, Suppression
 from detector.schemas import (
     AlertPage,
@@ -210,6 +212,26 @@ def get_alert(alert_id: int, session: Session = Depends(get_session)) -> AlertRe
     if row is None:
         raise HTTPException(status_code=404, detail="Alert not found")
     return _alert_read(row)
+
+
+@private_router.post(
+    "/alerts/{alert_id}/investigation",
+    response_model=InvestigationResponse,
+    tags=["alerts"],
+)
+def investigate_alert_route(
+    alert_id: int, session: Session = Depends(get_session)
+) -> InvestigationResponse:
+    """Return a cited investigation summary for one alert.
+
+    The call is read-only: it does not change alert status, notes, or any
+    other stored row. The default summarizer is a deterministic local template.
+    """
+
+    try:
+        return investigate_alert(session, alert_id)
+    except AlertNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Alert not found") from exc
 
 
 @private_router.patch("/alerts/{alert_id}", response_model=AlertRead, tags=["alerts"])
