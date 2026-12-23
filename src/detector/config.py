@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     webhook_sla_high_minutes: int = 60
     webhook_sla_medium_minutes: int = 0
     webhook_sla_low_minutes: int = 0
+    # Default investigation provider is a local template. The OpenAI-compatible
+    # client is used only when investigation_provider is "openai".
+    investigation_provider: str = "template"
+    investigation_openai_base_url: str = ""
+    investigation_openai_api_key: str = ""
+    investigation_openai_model: str = ""
+    investigation_openai_timeout_seconds: float = 10.0
 
 
 @lru_cache
