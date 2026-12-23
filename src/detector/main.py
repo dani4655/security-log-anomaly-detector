@@ -69,7 +69,13 @@ def create_app() -> FastAPI:
                 "description": "Process status and the Prometheus text endpoint. No API key.",
             },
             {"name": "events", "description": "Ingest badge swipes as JSON or CSV."},
-            {"name": "alerts", "description": "Review alerts and record analyst decisions."},
+            {
+                "name": "alerts",
+                "description": (
+                    "Review alerts, record analyst decisions, and request a "
+                    "read-only investigation summary."
+                ),
+            },
             {"name": "badges", "description": "Per-badge activity profile."},
             {
                 "name": "model",
