@@ -258,6 +258,7 @@ SAM_URL=http://localhost:8080 python scripts/e2e_sam_checkin.py
 | POST | `/events/upload` | CSV upload |
 | GET | `/alerts` | Filter by severity, zone, site-local date, status, or badge. `include_suppressed` defaults to false |
 | GET | `/alerts/{id}` | One alert, including a suppressed row |
+| POST | `/alerts/{id}/investigation` | Read-only cited investigation summary. Does not change alert status |
 | PATCH | `/alerts/{id}` | Acknowledge, or mark false positive with a note and an optional reason |
 | GET | `/badges/{id}/profile` | Hours, zones, denial rate, open alerts |
 | POST | `/suppressions` | One scope (badge, door, or zone), a time window, an expiry, and `created_by` |
@@ -865,6 +866,59 @@ curl -s -H "X-API-Key: demo-api-key" \
 `detector_webhook_delivery_duration_seconds`, and
 `detector_alert_escalations_total`. Schema is Alembic `0006_alert_webhooks`.
 
+## Alert investigation and MCP
+
+`POST /alerts/{id}/investigation` returns a schema-validated summary for one
+alert: `summary`, `evidence_references`, `severity_rationale`,
+`suggested_next_checks`, and provider metadata. The call is read-only. It
+does not change alert status, notes, or any other stored row. The route uses
+the same `X-API-Key` header as the rest of the private API.
+
+The default provider is a **deterministic template**, not a live LLM. It
+needs no API key, makes no network call, and has no usage cost. An optional
+OpenAI-compatible HTTP provider is available when `INVESTIGATION_PROVIDER=openai`
+and `INVESTIGATION_OPENAI_BASE_URL`, `INVESTIGATION_OPENAI_API_KEY`,
+`INVESTIGATION_OPENAI_MODEL`, and `INVESTIGATION_OPENAI_TIMEOUT_SECONDS` are
+set. Any HTTP, timeout, schema, or guardrail error falls back to the template.
+
+Every collected fact gets a stable evidence id such as `evd:alert:1` or
+`evd:event:12`. Output claims must cite those ids. Person identifiers are
+pseudonymized before an external provider call. Log strings and analyst notes
+are treated as untrusted data.
+
+```bash
+curl -s -H "X-API-Key: demo-api-key" \
+  -X POST http://localhost:8000/alerts/1/investigation
+```
+
+The read-only MCP server reuses the same service layer. It exposes
+`list_open_alerts`, `get_alert_evidence`, and `get_person_baseline`. There
+are no write tools.
+
+```bash
+pip install -e .
+export DATABASE_URL=sqlite+pysqlite:///./var/demo.db
+python -m detector.investigation.mcp_server
+```
+
+Point an MCP host at that stdio process. The server reads `DATABASE_URL` and
+does not require an API key. For the Docker demo database, use
+`postgresql+psycopg://detector:detector@localhost:5432/detector`.
+
+`python -m detector.investigation.evaluate` builds three synthetic alerts in
+a temporary SQLite file and scores the default template. No network and no
+API key. The numbers below are that command's stdout on this tree:
+
+```
+alerts=3
+citation_validity_rate=1.0000
+required_fact_coverage_rate=1.0000
+fallback_rate=0.0000
+latency_ms_mean=3.264
+latency_ms_p50=1.715
+latency_ms_max=6.428
+```
+
 ## Tests and CI
 
 ```bash
@@ -873,6 +927,7 @@ ruff check .
 ruff format --check .
 pytest
 python -m detector.evaluate
+python -m detector.investigation.evaluate
 ```
 
 GitHub Actions on pull requests runs ruff, pytest against PostgreSQL, and
@@ -887,6 +942,7 @@ REQUIRE_KAFKA_INTEGRATION=true pytest tests/test_kafka_integration.py
 
 ```
 src/detector/            FastAPI app, models, seed, synthetic log, evaluation, Kafka consumer, webhook worker
+src/detector/investigation/  evidence collection, summarizers, guardrails, MCP server, offline eval
 src/detector/services/   rules, features, forest, patrol scores, alert pipeline, webhook delivery
 scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
@@ -896,7 +952,7 @@ scripts/measure_drift.py PSI on seed 42 and on a repeated week, before and after
 alembic/                 Postgres migrations, including drift_checks and alert webhooks
 observability/           Prometheus scrape and rules, Grafana datasource and dashboard
 docker-compose.e2e.yml   Kafka, detector, consumer, optional site-access-manager
-tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka, PSI, drift, webhooks
+tests/                   rules, patrol metrics, API, recall, feedback, migration, Kafka, PSI, drift, webhooks, investigation, MCP
 ```
 
 ## Limitations
@@ -910,3 +966,4 @@ tests/                   rules, patrol metrics, API, recall, feedback, migration
 - Access rules do not run on `person_type=guard`. See the patrol section.
 - Anomaly-score PSI uses a 7-day zone-grant count. The production alert score still uses the lifetime count, and that lifetime score on the unshifted seed-42 holdout is PSI 1.241883 because the count grows with tenure (training median 5, holdout median 20). The 7-day score on that split is PSI 0.031658, status ok. Prometheus and Grafana in the compose file are local processes.
 - Webhook delivery is off in the API process by default. A local receiver on loopback needs `WEBHOOK_ALLOW_LOCAL_URLS=true`. SLA escalation skips acknowledged and false-positive alerts, and an alert escalates at most once.
+- Investigation summaries default to a deterministic template. They do not call a live LLM unless `INVESTIGATION_PROVIDER=openai` is set. The investigation route and the MCP tools do not change alert status.
