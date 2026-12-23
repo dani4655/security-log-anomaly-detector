@@ -46,6 +46,7 @@ def test_openapi_lists_every_operation(client):
             "POST /events/upload",
             "GET /alerts",
             "GET /alerts/{alert_id}",
+            "POST /alerts/{alert_id}/investigation",
             "PATCH /alerts/{alert_id}",
             "GET /badges/{badge_id}/profile",
             "POST /model/train",
