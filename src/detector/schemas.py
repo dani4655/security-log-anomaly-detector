@@ -53,6 +53,19 @@ class EventCreate(BaseModel):
         return text or None
 
 
+class TokenRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    role: Literal["viewer", "analyst", "admin"]
+    subject: str
+
+
 class EventBatch(BaseModel):
     events: list[EventCreate] = Field(min_length=1, max_length=20_000)
 

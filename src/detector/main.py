@@ -10,10 +10,12 @@ from fastapi import FastAPI
 
 from detector import __version__
 from detector.api import private_router, public_router
+from detector.auth_api import router as auth_router
 from detector.config import get_settings
 from detector.db import session_scope
 from detector.seed import ensure_demo_data
 from detector.services.prometheus_metrics import install_http_metrics
+from detector.tokens import ensure_jwt_secret
 from detector.webhook_api import router as webhook_router
 from detector.webhook_worker import run_worker
 
@@ -39,6 +41,7 @@ GET /model/drift compares recent swipes to the training window.
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    ensure_jwt_secret(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -67,6 +70,10 @@ def create_app() -> FastAPI:
             {
                 "name": "health",
                 "description": "Process status and the Prometheus text endpoint. No API key.",
+            },
+            {
+                "name": "auth",
+                "description": "Issue a short-lived JWT for a synthetic demo user.",
             },
             {"name": "events", "description": "Ingest badge swipes as JSON or CSV."},
             {
@@ -101,6 +108,7 @@ def create_app() -> FastAPI:
         ],
     )
     app.include_router(public_router)
+    app.include_router(auth_router)
     app.include_router(private_router)
     app.include_router(webhook_router)
     install_http_metrics(app)
