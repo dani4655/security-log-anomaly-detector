@@ -16,6 +16,13 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://detector:detector@localhost:5432/detector"
     api_key: str = "demo-api-key"
+    # demo and test may keep the placeholder JWT secret. Any other value refuses
+    # to start until JWT_SECRET is set to a non-default string.
+    app_env: str = "demo"
+    jwt_secret: str = "demo-jwt-secret-not-for-production"
+    jwt_issuer: str = "badge-log-anomaly-detector"
+    jwt_audience: str = "badge-log-api"
+    jwt_ttl_seconds: int = 900
     seed_on_startup: bool = False
     model_path: str = "var/isolation_forest.joblib"
     log_level: str = "INFO"

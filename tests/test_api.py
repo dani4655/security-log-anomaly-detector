@@ -42,6 +42,7 @@ def test_openapi_lists_every_operation(client):
         [
             "GET /health",
             "GET /metrics",
+            "POST /auth/token",
             "POST /events",
             "POST /events/upload",
             "GET /alerts",
