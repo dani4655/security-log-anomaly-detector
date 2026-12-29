@@ -24,6 +24,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://detector:detector@db:5432/detector
       API_KEY: demo-api-key
+      APP_ENV: demo
+      JWT_SECRET: demo-jwt-secret-not-for-production
       SEED_ON_STARTUP: "true"
       MODEL_PATH: /app/var/isolation_forest.joblib
       LOG_LEVEL: INFO

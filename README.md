@@ -110,7 +110,8 @@ not need a code change for this.
 
 Docker Compose starts Postgres, applies the Alembic migration, loads the fixed
 seed (seed 42), fits the forest, and serves the API. The demo API key is
-`demo-api-key`. It is a local placeholder.
+`demo-api-key`. It is a local placeholder. JWT demo users are listed in
+[Access control](#access-control).
 
 ```bash
 docker compose up --build
@@ -254,6 +255,7 @@ SAM_URL=http://localhost:8080 python scripts/e2e_sam_checkin.py
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Process and database status |
+| POST | `/auth/token` | Issue a short-lived JWT for a synthetic demo user |
 | POST | `/events` | One event, a JSON array, or `{"events": [...]}` |
 | POST | `/events/upload` | CSV upload |
 | GET | `/alerts` | Filter by severity, zone, site-local date, status, or badge. `include_suppressed` defaults to false |
@@ -919,6 +921,68 @@ latency_ms_p50=1.715
 latency_ms_max=6.428
 ```
 
+## Access control
+
+Private routes accept either a Bearer JWT or the existing `X-API-Key` header.
+The API key is a service account with the admin role, so current demo curls
+keep working. `GET /health`, `GET /metrics`, and `POST /auth/token` stay public.
+
+Roles inherit upward: admin can call analyst and viewer routes, and analyst
+can call viewer routes. The minimum role for each route lives in one table
+in `detector.rbac`.
+
+| Role | Can call |
+| --- | --- |
+| `viewer` | Read alerts, badge profiles, model metrics, drift, versions, patrols, suppressions, and webhook listings |
+| `analyst` | Viewer routes, plus alert feedback and `POST /alerts/{id}/investigation` |
+| `admin` | Analyst routes, plus ingest, retrain, suppressions writes, patrol route writes, and webhook administration |
+| API key | Same as `admin` |
+
+Synthetic demo users, local placeholders only:
+
+| Username | Password | Role |
+| --- | --- | --- |
+| `viewer-demo` | `glassmere-viewer` | viewer |
+| `analyst-demo` | `glassmere-analyst` | analyst |
+| `admin-demo` | `glassmere-admin` | admin |
+
+```bash
+curl -s -X POST http://localhost:8000/auth/token \
+  -H "Content-Type: application/json" \
+  -d '{"username":"viewer-demo","password":"glassmere-viewer"}'
+
+curl -s -H "Authorization: Bearer <access_token>" \
+  "http://localhost:8000/alerts?limit=5"
+```
+
+Access tokens are HS256, expire after `JWT_TTL_SECONDS` (default 900), and
+are checked for `exp`, `iat`, `aud`, and `iss`. Outside `APP_ENV=demo` or
+`APP_ENV=test`, the process refuses to start with the default `JWT_SECRET`.
+
+Rate limiting is a sliding window per principal and per client IP, stored
+in process memory. This repository does not use Redis. A limited request
+returns 429 with `Retry-After`. If the limiter backend raises, the request
+is allowed and a warning is logged. Defaults are 300 requests per principal
+and 600 per IP in 60 seconds.
+
+Measured on this tree with SQLite and FastAPI `TestClient`, 200 `GET /alerts`
+calls after a 20-request warmup:
+
+```
+pytest: 278 passed, 3 skipped
+ruff check: passed
+ruff format --check: passed
+GET /alerts with X-API-Key: n=200 mean_ms=5.182 p50_ms=4.953 p95_ms=6.899
+GET /alerts with Bearer JWT: n=200 mean_ms=6.900 p50_ms=6.786 p95_ms=8.184
+POST /auth/token: n=50 mean_ms=38.680 p50_ms=35.679
+in-memory limiter, IP+principal pair: n=20000 mean_us=2.429
+```
+
+`POST /auth/token` is slower because each password check runs PBKDF2-HMAC
+SHA256 with 120000 iterations. The JWT mean is 1.718 ms above the API-key
+mean on that run. Those figures are from one local process, not a deployed
+service.
+
 ## Tests and CI
 
 ```bash
@@ -967,3 +1031,4 @@ tests/                   rules, patrol metrics, API, recall, feedback, migration
 - Anomaly-score PSI uses a 7-day zone-grant count. The production alert score still uses the lifetime count, and that lifetime score on the unshifted seed-42 holdout is PSI 1.241883 because the count grows with tenure (training median 5, holdout median 20). The 7-day score on that split is PSI 0.031658, status ok. Prometheus and Grafana in the compose file are local processes.
 - Webhook delivery is off in the API process by default. A local receiver on loopback needs `WEBHOOK_ALLOW_LOCAL_URLS=true`. SLA escalation skips acknowledged and false-positive alerts, and an alert escalates at most once.
 - Investigation summaries default to a deterministic template. They do not call a live LLM unless `INVESTIGATION_PROVIDER=openai` is set. The investigation route and the MCP tools do not change alert status.
+- JWT users are a fixed synthetic table. Rate-limit counters live in the API process, so a second replica would not share them.
