@@ -13,6 +13,7 @@ from detector.api import private_router, public_router
 from detector.auth_api import router as auth_router
 from detector.config import get_settings
 from detector.db import session_scope
+from detector.rate_limit import limiter_from_settings
 from detector.seed import ensure_demo_data
 from detector.services.prometheus_metrics import install_http_metrics
 from detector.tokens import ensure_jwt_secret
@@ -111,6 +112,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(private_router)
     app.include_router(webhook_router)
+    app.state.rate_limiter = limiter_from_settings(settings)
     install_http_metrics(app)
     return app
 

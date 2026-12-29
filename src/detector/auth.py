@@ -10,6 +10,7 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 
 from detector.auth_log import log_auth_event
 from detector.config import get_settings
+from detector.rate_limit import client_ip, enforce_rate_limit
 from detector.rbac import Role, enforce_route_role, parse_role
 from detector.tokens import TokenError, decode_access_token
 
@@ -38,9 +39,11 @@ def require_access(
     key: str | None = Security(api_key_header),
     credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
 ) -> Principal:
-    """Accept a Bearer token or the API key, then check the route role."""
+    """Accept a Bearer token or the API key, rate-limit, then check the route role."""
 
+    enforce_rate_limit(request, principal=None)
     principal = authenticate_request(request, key=key, credentials=credentials)
+    enforce_rate_limit(request, principal=principal.subject, count_ip=False)
     enforce_route_role(request, principal.role, principal.subject)
     return principal
 
@@ -101,12 +104,6 @@ def _keys_match(provided: str, expected: str) -> bool:
     return secrets.compare_digest(provided, expected)
 
 
-def _client_ip(request: Request) -> str:
-    if request.client is None:
-        return "unknown"
-    return request.client.host
-
-
 def _fail(request: Request, *, reason: str, auth_method: str | None = None) -> None:
     path = getattr(request.scope.get("route"), "path", request.url.path)
     log_auth_event(
@@ -115,5 +112,5 @@ def _fail(request: Request, *, reason: str, auth_method: str | None = None) -> N
         path=path,
         method=request.method,
         auth_method=auth_method,
-        client_ip=_client_ip(request),
+        client_ip=client_ip(request),
     )
