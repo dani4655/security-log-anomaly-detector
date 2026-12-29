@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from detector.auth_log import log_auth_event
 from detector.config import get_settings
+from detector.rate_limit import client_ip, enforce_rate_limit
 from detector.schemas import TokenRequest, TokenResponse
 from detector.tokens import issue_access_token
 from detector.users import authenticate_user
@@ -17,8 +18,9 @@ router = APIRouter(tags=["auth"])
 def issue_token(body: TokenRequest, request: Request) -> TokenResponse:
     """Issue a short-lived HS256 access token for a synthetic demo user."""
 
+    enforce_rate_limit(request, principal=None)
     user = authenticate_user(body.username, body.password)
-    client_host = request.client.host if request.client is not None else "unknown"
+    client_host = client_ip(request)
     if user is None:
         log_auth_event(
             "auth_failure",

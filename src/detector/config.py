@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     jwt_issuer: str = "badge-log-anomaly-detector"
     jwt_audience: str = "badge-log-api"
     jwt_ttl_seconds: int = 900
+    rate_limit_enabled: bool = True
+    rate_limit_backend: str = "memory"
+    rate_limit_window_seconds: float = 60.0
+    rate_limit_principal_requests: int = 300
+    rate_limit_ip_requests: int = 600
     seed_on_startup: bool = False
     model_path: str = "var/isolation_forest.joblib"
     log_level: str = "INFO"
