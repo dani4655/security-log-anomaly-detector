@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from detector.auth import require_api_key
+from detector.auth import require_access
 from detector.db import get_session, session_scope
 from detector.investigation.schemas import InvestigationResponse
 from detector.investigation.service import AlertNotFoundError, investigate_alert
@@ -60,7 +60,7 @@ MAX_CSV_BYTES = 5_000_000
 logger = logging.getLogger(__name__)
 
 public_router = APIRouter()
-private_router = APIRouter(dependencies=[Depends(require_api_key)])
+private_router = APIRouter(dependencies=[Depends(require_access)])
 
 
 @public_router.get("/health", response_model=HealthResponse, tags=["health"])

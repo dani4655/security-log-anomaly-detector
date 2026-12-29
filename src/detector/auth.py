@@ -1,33 +1,119 @@
-"""API key check for every route except health, Prometheus /metrics, and the OpenAPI docs."""
+"""Authenticate a JWT or the service-account API key, then apply RBAC."""
 
 from __future__ import annotations
 
 import secrets
+from dataclasses import dataclass
 
-from fastapi import HTTPException, Security, status
-from fastapi.security import APIKeyHeader
+from fastapi import HTTPException, Request, Security, status
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
+from detector.auth_log import log_auth_event
 from detector.config import get_settings
+from detector.rbac import Role, enforce_route_role, parse_role
+from detector.tokens import TokenError, decode_access_token
 
 api_key_header = APIKeyHeader(
     name="X-API-Key",
     auto_error=False,
     scheme_name="ApiKey",
-    description="Send the demo API key in the X-API-Key header.",
+    description="Service-account API key. Treated as the admin role.",
+)
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="Bearer",
+    description="Short-lived HS256 access token from POST /auth/token.",
 )
 
 
-def require_api_key(key: str | None = Security(api_key_header)) -> str:
+@dataclass(frozen=True)
+class Principal:
+    subject: str
+    role: Role
+    auth_method: str
+
+
+def require_access(
+    request: Request,
+    key: str | None = Security(api_key_header),
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+) -> Principal:
+    """Accept a Bearer token or the API key, then check the route role."""
+
+    principal = authenticate_request(request, key=key, credentials=credentials)
+    enforce_route_role(request, principal.role, principal.subject)
+    return principal
+
+
+def require_api_key(
+    request: Request,
+    key: str | None = Security(api_key_header),
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+) -> Principal:
+    """Compatibility alias. Existing imports keep working."""
+
+    return require_access(request, key=key, credentials=credentials)
+
+
+def authenticate_request(
+    request: Request,
+    *,
+    key: str | None,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> Principal:
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        return _principal_from_bearer(request, credentials.credentials)
+    if key is not None:
+        return _principal_from_api_key(request, key)
+    _fail(request, reason="missing_credentials")
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or missing credentials",
+    )
+
+
+def _principal_from_bearer(request: Request, token: str) -> Principal:
+    try:
+        claims = decode_access_token(token)
+    except TokenError as exc:
+        _fail(request, reason=exc.reason, auth_method="jwt")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token",
+        ) from exc
+    return Principal(subject=claims.subject, role=parse_role(claims.role), auth_method="jwt")
+
+
+def _principal_from_api_key(request: Request, key: str) -> Principal:
     expected = get_settings().api_key
-    if key is None or not _keys_match(key, expected):
+    if not _keys_match(key, expected):
+        _fail(request, reason="invalid_api_key", auth_method="api_key")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API key",
         )
-    return key
+    return Principal(subject="service-account", role=Role.ADMIN, auth_method="api_key")
 
 
 def _keys_match(provided: str, expected: str) -> bool:
     if len(provided) != len(expected):
         return False
     return secrets.compare_digest(provided, expected)
+
+
+def _client_ip(request: Request) -> str:
+    if request.client is None:
+        return "unknown"
+    return request.client.host
+
+
+def _fail(request: Request, *, reason: str, auth_method: str | None = None) -> None:
+    path = getattr(request.scope.get("route"), "path", request.url.path)
+    log_auth_event(
+        "auth_failure",
+        reason=reason,
+        path=path,
+        method=request.method,
+        auth_method=auth_method,
+        client_ip=_client_ip(request),
+    )
