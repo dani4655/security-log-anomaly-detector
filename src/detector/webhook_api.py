@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from detector.auth import require_api_key
+from detector.auth import require_access
 from detector.db import get_session, session_scope
 from detector.models import WebhookDelivery, WebhookTarget
 from detector.schemas import (
@@ -27,7 +27,7 @@ from detector.services.webhooks import (
 )
 from detector.site import as_utc
 
-router = APIRouter(dependencies=[Depends(require_api_key)], tags=["webhooks"])
+router = APIRouter(dependencies=[Depends(require_access)], tags=["webhooks"])
 
 
 @router.post(

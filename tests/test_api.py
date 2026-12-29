@@ -73,6 +73,7 @@ def test_openapi_lists_every_operation(client):
         ]
     )
     assert "ApiKey" in spec["components"]["securitySchemes"]
+    assert "Bearer" in spec["components"]["securitySchemes"]
 
 
 def test_single_event_profile_and_no_alert_during_staffed_hours(client, auth_headers):
