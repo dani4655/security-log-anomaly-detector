@@ -919,6 +919,60 @@ latency_ms_p50=1.715
 latency_ms_max=6.428
 ```
 
+## Distributed tracing
+
+A badge swipe can stay on one trace from the gate API, through Kafka, into scoring, the alert, and the webhook. Tracing stays off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Missing or malformed `traceparent` headers are ignored, and consumption continues.
+
+```mermaid
+sequenceDiagram
+  participant SAM as site-access-manager
+  participant Kafka as site.gate-events
+  participant Consumer as detector consumer
+  participant Worker as webhook worker
+  participant Jaeger
+  SAM->>Kafka: publish with traceparent
+  Kafka->>Consumer: kafka.consume and model.score
+  Consumer->>Worker: store alert context on the delivery row
+  Worker->>Jaeger: webhook.deliver
+  SAM->>Jaeger: check-in spans
+```
+
+Start the `sam` profile with tracing pointed at Jaeger, then open <http://localhost:16686>:
+
+```bash
+SAM_BUILD_CONTEXT=/path/to/site-access-manager \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 \
+MANAGEMENT_TRACING_ENABLED=true \
+OTEL_TRACES_EXPORT_ENABLED=true \
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318/v1/traces \
+JAEGER_QUERY_URL=http://jaeger:16686 \
+docker compose -f docker-compose.e2e.yml --profile sam up --build
+```
+
+The traced `sam-checkin` run on this tree printed:
+
+```
+SAM CHECKED_IN permit PRM-2026-10001 gate=Gate A zone=CLEANROOM person=4
+Detector stored badge 4: events=1 zones=['CLEANROOM']
+webhook delivered
+trace_id: cfeb57456f0355d3118b2f0f0e52157c
+site-access-manager: http post /api/v1/gates/check-in, trace.continue
+security-log-anomaly-detector-consumer: kafka.consume, model.score
+security-log-anomaly-detector-webhook: webhook.deliver, POST
+model.score detector.anomaly_score=0.9877 detector.rule_hits=concurrent_use,denial_burst,first_time_sensitive_zone,impossible_travel,isolation_forest,off_hours_sensitive
+```
+
+The default compose run leaves `JAEGER_QUERY_URL` empty, so the existing swipe and check-in scripts do not query Jaeger.
+
+### Limitations
+
+- Jaeger all-in-one `1.76.0` in this compose file is a local process. Nothing here is deployed.
+- `model.score` records the anomaly score and the rule names present in that scoring pass. It does not record badge ids or names.
+- Webhook delivery restores `traceparent` stored on `webhook_deliveries`. A delivery enqueued while tracing was off has no stored context.
+- Consumer and webhook workers poll PostgreSQL on a timer. Those polls can appear as short traces with only SQL spans.
+- Alembic `0007` adds the webhook trace columns. Open pull request #14 does not add a migration. If another change later claims `0007`, this revision has to move.
+- The existing non-traced e2e path still checks in `PRM-2026-10004`. The traced path checks out person `4` and checks in `PRM-2026-10001` so the CLEANROOM read can raise `off_hours_sensitive` outside staffed hours.
+
 ## Tests and CI
 
 ```bash
@@ -948,6 +1002,7 @@ scripts/generate_logs.py CSV generator for occupant swipes
 scripts/generate_patrols.py guard shifts and planted patrol problems
 scripts/e2e_after_hours_swipe.py contract-compliant swipe against the e2e stack
 scripts/e2e_sam_checkin.py demo SAM check-in, then the detector badge profile
+scripts/jaeger_trace.py       Jaeger query used by the traced e2e scripts
 scripts/measure_drift.py PSI on seed 42 and on a repeated week, before and after a night shift
 alembic/                 Postgres migrations, including drift_checks and alert webhooks
 observability/           Prometheus scrape and rules, Grafana datasource and dashboard
