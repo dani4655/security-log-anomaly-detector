@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from detector.config import get_settings
 from detector.models import Alert, WebhookDelivery, WebhookTarget
 from detector.site import SEVERITY_RANK, as_utc
+from detector.tracing import current_traceparent, current_tracestate
 
 EVENT_CREATED = "alert.created"
 EVENT_ESCALATED = "alert.escalated"
@@ -229,6 +230,8 @@ def _enqueue(
                     max_attempts=settings.webhook_max_attempts,
                     next_attempt_at=now,
                     created_at=now,
+                    traceparent=current_traceparent(),
+                    tracestate=current_tracestate(),
                 )
             )
             existing.add(key)

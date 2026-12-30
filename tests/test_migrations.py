@@ -63,6 +63,8 @@ def _assert_head_schema(url: str) -> None:
         "last_http_status",
         "last_error",
         "delivered_at",
+        "traceparent",
+        "tracestate",
     } <= delivery_columns
     unique = inspector.get_unique_constraints("webhook_deliveries")
     unique_cols = {tuple(item["column_names"]) for item in unique}
