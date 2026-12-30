@@ -11,6 +11,14 @@
 name: detector-e2e
 
 services:
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    ports:
+      - "16686:16686"
+      - "4318:4318"
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+
   kafka:
     image: apache/kafka:3.9.1
     hostname: kafka
@@ -69,6 +77,9 @@ services:
       MODEL_PATH: /app/var/isolation_forest.joblib
       LOG_LEVEL: INFO
       KAFKA_ENABLED: "false"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: security-log-anomaly-detector
+      WEBHOOK_ALLOW_LOCAL_URLS: "true"
     volumes:
       - model:/app/var
     depends_on:
@@ -97,6 +108,8 @@ services:
       MODEL_PATH: /app/var/isolation_forest.joblib
       LOG_LEVEL: INFO
       SEED_ON_STARTUP: "false"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: security-log-anomaly-detector-consumer
     volumes:
       - model:/app/var
     depends_on:
@@ -141,7 +154,7 @@ services:
   sam:
     profiles: ["sam"]
     build:
-      context: https://github.com/dani4655/site-access-manager.git#main
+      context: ${SAM_BUILD_CONTEXT:-https://github.com/dani4655/site-access-manager.git#main}
     ports:
       - "8080:8080"
     environment:
@@ -152,11 +165,48 @@ services:
       JWT_SECRET: demo-only-secret-key-32-characters-min
       APP_KAFKA_ENABLED: "true"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      MANAGEMENT_TRACING_ENABLED: ${MANAGEMENT_TRACING_ENABLED:-false}
+      OTEL_TRACES_EXPORT_ENABLED: ${OTEL_TRACES_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://jaeger:4318/v1/traces}
     depends_on:
       sam-db:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      jaeger:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+  webhook-sink:
+    profiles: ["sam"]
+    build: .
+    entrypoint: ["python", "scripts/webhook_sink.py"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  webhook-worker:
+    profiles: ["sam"]
+    build: .
+    entrypoint: ["python", "-m", "detector.webhook_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://detector:detector@db:5432/detector
+      WEBHOOK_ALLOW_LOCAL_URLS: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: security-log-anomaly-detector-webhook
+      LOG_LEVEL: INFO
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      webhook-sink:
+        condition: service_started
 
   sam-checkin:
     profiles: ["sam"]
@@ -167,12 +217,15 @@ services:
       DETECTOR_URL: http://api:8000
       API_KEY: demo-api-key
       CHECKIN_TIMEOUT_SECONDS: "180"
+      JAEGER_QUERY_URL: ${JAEGER_QUERY_URL:-}
     depends_on:
       sam:
         condition: service_healthy
       api:
         condition: service_healthy
       consumer:
+        condition: service_started
+      webhook-worker:
         condition: service_started
     restart: "no"
 
