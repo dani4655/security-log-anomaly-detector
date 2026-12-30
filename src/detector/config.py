@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     investigation_openai_api_key: str = ""
     investigation_openai_model: str = ""
     investigation_openai_timeout_seconds: float = 10.0
+    # Empty keeps tracing off. Set this to the collector, for example
+    # http://jaeger:4318, to export spans. Tests leave it empty.
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "security-log-anomaly-detector"
 
 
 @lru_cache
