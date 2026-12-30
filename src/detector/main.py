@@ -17,6 +17,7 @@ from detector.rate_limit import limiter_from_settings
 from detector.seed import ensure_demo_data
 from detector.services.prometheus_metrics import install_http_metrics
 from detector.tokens import ensure_jwt_secret
+from detector.tracing import configure_tracing, instrument_fastapi, instrument_httpx
 from detector.webhook_api import router as webhook_router
 from detector.webhook_worker import run_worker
 
@@ -114,6 +115,9 @@ def create_app() -> FastAPI:
     app.include_router(webhook_router)
     app.state.rate_limiter = limiter_from_settings(settings)
     install_http_metrics(app)
+    configure_tracing(settings.otel_service_name)
+    instrument_fastapi(app)
+    instrument_httpx()
     return app
 
 

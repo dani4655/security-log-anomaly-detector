@@ -32,6 +32,7 @@ from detector.services.webhooks import (
     utcnow,
     validate_webhook_url,
 )
+from detector.tracing import webhook_span
 
 RETRYABLE_STATUSES = {429}
 
@@ -91,6 +92,13 @@ async def dispatch_once(*, limit: int | None = None) -> dict[str, int]:
 
 
 async def _deliver_row(session: Session, client: httpx.AsyncClient, row: WebhookDelivery) -> str:
+    with webhook_span(row.traceparent, row.tracestate):
+        return await _deliver_row_in_span(session, client, row)
+
+
+async def _deliver_row_in_span(
+    session: Session, client: httpx.AsyncClient, row: WebhookDelivery
+) -> str:
     target = session.get(WebhookTarget, row.target_id)
     started = time.perf_counter()
     now = utcnow()

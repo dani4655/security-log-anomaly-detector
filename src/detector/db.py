@@ -30,6 +30,9 @@ def get_engine() -> Engine:
     if _engine is None:
         url = get_settings().database_url
         _engine = create_engine(url, **_engine_kwargs(url))
+        from detector.tracing import instrument_sqlalchemy
+
+        instrument_sqlalchemy(_engine)
     return _engine
 
 

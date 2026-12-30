@@ -16,6 +16,7 @@ from detector.config import get_settings
 from detector.db import session_scope
 from detector.services.escalation import escalate_due_alerts
 from detector.services.webhook_dispatch import dispatch_once
+from detector.tracing import configure_tracing, instrument_httpx
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,8 @@ def main() -> None:
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    configure_tracing("security-log-anomaly-detector-webhook")
+    instrument_httpx()
     wait_for_database()
     _migrate()
     asyncio.run(run_worker())

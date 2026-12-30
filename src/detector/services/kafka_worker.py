@@ -20,6 +20,7 @@ from detector.schemas import EventCreate
 from detector.services.gate_events import ERROR_REASON_HEADER, MappingError, parse_gate_event
 from detector.services.ingest import IngestError, store_and_score
 from detector.services.kafka_metrics import bump
+from detector.tracing import consume_span
 
 logger = logging.getLogger(__name__)
 
@@ -174,29 +175,15 @@ async def handle_record(
 ) -> str:
     apply_fn = apply or apply_gate_event
     note_fn = note_dlq or record_dlq
-    try:
-        event_id, event = parse_gate_event(record.value, record.headers)
-    except MappingError as exc:
-        await _deliver_dlq(
-            record,
-            exc.reason,
-            publish_dlq=publish_dlq,
-            note_dlq=note_fn,
-            sleep=sleep,
-            lag=lag,
-            retry_min=retry_min,
-            retry_max=retry_max,
-        )
-        return "dlq"
-
-    delay = retry_min
-    while True:
+    with consume_span(record.headers) as span:
+        span.set_attribute("messaging.system", "kafka")
+        span.set_attribute("messaging.destination.name", record.topic)
         try:
-            disposition = await asyncio.to_thread(apply_fn, event_id, event, lag)
-        except IngestError as exc:
+            event_id, event = parse_gate_event(record.value, record.headers)
+        except MappingError as exc:
             await _deliver_dlq(
                 record,
-                ingest_error_reason(exc),
+                exc.reason,
                 publish_dlq=publish_dlq,
                 note_dlq=note_fn,
                 sleep=sleep,
@@ -205,14 +192,32 @@ async def handle_record(
                 retry_max=retry_max,
             )
             return "dlq"
-        except TransientDatabaseError:
-            logger.warning("transient database error; retrying in %.1fs", delay)
-            await sleep(delay)
-            delay = min(delay * 2, retry_max)
-            continue
-        if disposition not in {"ingested", "deduped"}:
-            raise RuntimeError(f"unexpected disposition {disposition}")
-        return disposition
+
+        delay = retry_min
+        while True:
+            try:
+                disposition = await asyncio.to_thread(apply_fn, event_id, event, lag)
+            except IngestError as exc:
+                await _deliver_dlq(
+                    record,
+                    ingest_error_reason(exc),
+                    publish_dlq=publish_dlq,
+                    note_dlq=note_fn,
+                    sleep=sleep,
+                    lag=lag,
+                    retry_min=retry_min,
+                    retry_max=retry_max,
+                )
+                return "dlq"
+            except TransientDatabaseError:
+                logger.warning("transient database error; retrying in %.1fs", delay)
+                await sleep(delay)
+                delay = min(delay * 2, retry_max)
+                continue
+            if disposition not in {"ingested", "deduped"}:
+                raise RuntimeError(f"unexpected disposition {disposition}")
+            span.set_attribute("detector.disposition", disposition)
+            return disposition
 
 
 async def _deliver_dlq(

@@ -33,6 +33,7 @@ from detector.services.model import (
 from detector.services.prometheus_metrics import ALERTS_RAISED, SCORING_DURATION
 from detector.services.rules import detect_rules
 from detector.site import SENSITIVITY_RANK, as_utc
+from detector.tracing import scoring_span, set_scoring_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +57,22 @@ def _sync_alerts(session: Session) -> int:
         list(session.scalars(select(Event).order_by(Event.occurred_at, Event.id)))
     )
     swipes = [to_swipe(event) for event in events]
-    hits = detect_rules(swipes)
-    bundle = load_bundle()
-    if bundle is not None and events:
-        scored = score_event_frame(bundle, events_frame(events))
-        hits = _apply_model(hits, swipes, scored, bundle["reference"])
-    _decorate(hits, swipes)
-    created = _upsert(session, hits, family="access")
+    with scoring_span(event_count=len(events)) as span:
+        hits = detect_rules(swipes)
+        bundle = load_bundle()
+        anomaly_score = None
+        if bundle is not None and events:
+            scored = score_event_frame(bundle, events_frame(events))
+            hits = _apply_model(hits, swipes, scored, bundle["reference"])
+            if not scored.empty:
+                anomaly_score = float(scored["score"].max())
+        _decorate(hits, swipes)
+        created = _upsert(session, hits, family="access")
+        set_scoring_attributes(
+            span,
+            anomaly_score=anomaly_score,
+            rule_hits=sorted({rule for hit in hits for rule in hit.rules}),
+        )
     logger.info(
         "detection finished events=%s alerts_created=%s model=%s",
         len(events),
