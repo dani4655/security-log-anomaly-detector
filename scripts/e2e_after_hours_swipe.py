@@ -18,6 +18,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from detector.services.gate_events import (
     DEMO_BADGE_ID,
@@ -56,6 +59,11 @@ async def _run() -> None:
             if flagged:
                 _print_metrics(base, api_key)
                 print(json.dumps(flagged[0], indent=2))
+                _assert_jaeger_if_configured(
+                    required_services=("security-log-anomaly-detector-consumer",),
+                    required_spans=("kafka.consume", "model.score"),
+                    operation="kafka.consume",
+                )
                 return
         time.sleep(1)
     raise SystemExit(
@@ -70,11 +78,15 @@ async def _publish(bootstrap: str, payload: dict) -> None:
     producer = AIOKafkaProducer(bootstrap_servers=bootstrap, acks="all")
     await producer.start()
     try:
+        headers = [(EVENT_ID_HEADER, DEMO_EVENT_ID.encode())]
+        traceparent = os.environ.get("TRACEPARENT", "").strip()
+        if traceparent:
+            headers.append(("traceparent", traceparent.encode()))
         await producer.send_and_wait(
             GATE_TOPIC,
             value=json.dumps(payload).encode(),
             key=DEMO_BADGE_ID.encode(),
-            headers=[(EVENT_ID_HEADER, DEMO_EVENT_ID.encode())],
+            headers=headers,
         )
     finally:
         await producer.stop()
@@ -93,6 +105,26 @@ def _print_metrics(base: str, api_key: str) -> None:
         f" lag={body.get('kafka_consumer_lag')}",
         flush=True,
     )
+
+
+def _assert_jaeger_if_configured(
+    *,
+    required_services: tuple[str, ...],
+    required_spans: tuple[str, ...] = (),
+    operation: str | None = None,
+) -> None:
+    jaeger = os.environ.get("JAEGER_QUERY_URL", "").rstrip("/")
+    if not jaeger:
+        return
+    from jaeger_trace import assert_trace_spans
+
+    trace = assert_trace_spans(
+        jaeger,
+        required_services=required_services,
+        required_spans=required_spans,
+        operation=operation,
+    )
+    print(json.dumps(trace, indent=2), flush=True)
 
 
 def _get(url: str, api_key: str) -> tuple[int, object]:
