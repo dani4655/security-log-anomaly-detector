@@ -14,6 +14,7 @@ from detector.config import get_settings
 from detector.db import session_scope
 from detector.seed import ensure_demo_data
 from detector.services.prometheus_metrics import install_http_metrics
+from detector.tracing import configure_tracing, instrument_fastapi, instrument_httpx
 from detector.webhook_api import router as webhook_router
 from detector.webhook_worker import run_worker
 
@@ -104,6 +105,9 @@ def create_app() -> FastAPI:
     app.include_router(private_router)
     app.include_router(webhook_router)
     install_http_metrics(app)
+    configure_tracing(settings.otel_service_name)
+    instrument_fastapi(app)
+    instrument_httpx()
     return app
 
 

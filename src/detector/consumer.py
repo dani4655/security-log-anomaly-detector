@@ -23,6 +23,7 @@ from detector.services.kafka_worker import (
     process_and_commit,
     record_lag,
 )
+from detector.tracing import configure_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ def main() -> None:
     if not settings.kafka_enabled:
         logger.info("KAFKA_ENABLED is false. The consumer is not connecting to a broker.")
         return
+    configure_tracing("security-log-anomaly-detector-consumer")
     wait_for_database()
     _migrate()
     asyncio.run(run_consumer())
